@@ -2,7 +2,7 @@
 
 import yaml
 
-from rag_core.config import Config, deep_merge, load_config
+from rag_core.config import Config, deep_merge, load_config, resolve_api_key
 
 
 def write_overlay(config_dir, name, payload):
@@ -60,6 +60,31 @@ def test_config_name_is_recorded_on_the_result():
     config = load_config()  # reads the repo configs/ directory; absent today -> base only
 
     assert config.name == "default"
+
+
+def test_secrets_overlay_layers_last(tmp_path):
+    write_overlay(tmp_path, "alpha", {"serving": {"llm": {"retries": 9}}})
+    write_overlay(tmp_path, "secrets", {"serving": {"llm": {"api_key": "sk-local"}}})
+
+    config = load_config("alpha", config_dir=tmp_path)
+
+    assert config["serving"]["llm"]["retries"] == 9  # named overlay still applies
+    assert config["serving"]["llm"]["api_key"] == "sk-local"  # secrets sit above everything
+
+
+def test_resolve_api_key_prefers_the_literal_value():
+    block = {"api_key": "sk-local", "api_key_env": "NVIDIA_API_KEY"}
+
+    assert resolve_api_key(block, env={"NVIDIA_API_KEY": "never-read"}) == "sk-local"
+
+
+def test_resolve_api_key_falls_back_to_env():
+    assert resolve_api_key({"api_key_env": "MY_KEY"}, env={"MY_KEY": "from-env"}) == "from-env"
+
+
+def test_resolve_api_key_without_any_key_is_none():
+    assert resolve_api_key({"api_key_env": "MY_KEY"}, env={}) is None
+    assert resolve_api_key({}, env={}) is None
 
 
 def test_overlay_path_name_is_recorded(tmp_path):

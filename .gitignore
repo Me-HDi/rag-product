@@ -14,3 +14,6 @@ wheels/
 data/
 .scratch/financebench/*.jsonl
 
+# Local secrets: raw API keys for config overrides, never committed
+configs/secrets.yaml
+
