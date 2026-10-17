@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (core-skeleton: needs the package, config layering, and test harness).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] fetch is idempotent: first run downloads both JSONLs; second run fetches nothing
 - [ ] the data directory is git-ignored; no benchmark data enters version control

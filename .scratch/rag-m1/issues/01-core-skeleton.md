@@ -4,10 +4,14 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** claimed
+**Status:** resolved
 
-- [ ] pytest green with tests for config layering (base + named overlay deep merge; config name recorded on result) and the JSONL stage-logger contract (per-stage record carries stage name, latency, and payload fields)
-- [ ] the four interfaces exist as Protocols consumed by nothing yet but ready as the system's seams
-- [ ] lockfile pins the verified dependency versions; ruff passes; retired stub package and its console-script entry removed from pyproject
-- [ ] apps worker/cli/eval scaffolding exists, each responding to `--help`
-- [ ] Spec: spec.md (this directory) — sections Implementation Decisions, Testing Decisions
+- [x] pytest green with tests for config layering (base + named overlay deep merge; config name recorded on result) and the JSONL stage-logger contract (per-stage record carries stage name, latency, and payload fields)
+- [x] the four interfaces exist as Protocols consumed by nothing yet but ready as the system's seams
+- [x] lockfile pins the verified dependency versions; ruff passes; retired stub package and its console-script entry removed from pyproject
+- [x] apps worker/cli/eval scaffolding exists, each responding to `--help`
+- [x] Spec: spec.md (this directory) — sections Implementation Decisions, Testing Decisions
+
+## Resolution
+
+Branch `feat/01-core-skeleton`, merged to `milestone-1` as d638531. `rag_core` package (interfaces.py Protocols `LLM`/`Embeddings`/`Retriever`/`Reranker` + Chunk, config.py deep-merge loader over packaged base.yaml, logging_setup.py JSONL stage logger), apps worker/cli/eval `--help` scaffolding, stub `rag_product` retired. Lockfile pins verified: qdrant-client 1.19.1, fastembed 0.9.0, ragas 0.4.3 (datasets 5.1.0), langchain-openai 1.7.2, docling 2.140.0. Gates: pytest 20 passed, ruff clean. Orchestrator follow-up commit 14321ba added the git-ignored `configs/secrets.yaml` overlay (layers last) + `resolve_api_key` (api_key beats api_key_env) for the local-key story.
