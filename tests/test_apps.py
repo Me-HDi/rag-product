@@ -17,12 +17,27 @@ def run(*argv: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_worker_help_lists_ingest_and_alias():
+def test_worker_help_lists_select_ingest_and_alias():
     result = run("apps.worker", "--help")
 
     assert result.returncode == 0
+    assert "select" in result.stdout
     assert "ingest" in result.stdout
     assert "alias" in result.stdout
+
+
+def test_worker_select_help_parses():
+    result = run("apps.worker", "select", "--help")
+
+    assert result.returncode == 0
+
+
+def test_worker_select_command_is_parsed_without_options():
+    from apps.worker.__main__ import build_parser
+
+    args = build_parser().parse_args(["select"])
+
+    assert args.command == "select"
 
 
 def test_cli_help_lists_ask():
