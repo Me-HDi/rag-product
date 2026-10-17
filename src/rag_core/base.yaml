@@ -1,0 +1,41 @@
+# Base configuration for rag_core. A named overlay `configs/<name>.yaml` layers on top
+# of these defaults (deep merge: nested dicts merge, lists and scalars replace).
+# Secrets never live in config: only `api_key_env` environment-variable names.
+# Concrete endpoints/models are wired by later tickets — positions only here.
+serving:
+  llm:
+    provider: openai # OpenAI-compatible protocol; the endpoint comes from config/env
+    base_url: null
+    model: null
+    api_key_env: null
+    temperature: 0
+    retries: 3
+embeddings:
+  provider: openai
+  base_url: null
+  model: null
+  dimensions: 1024
+  api_key_env: null
+retrieval:
+  top_k: 8
+  prefetch_multiplier: 4
+  rrf_k: 60
+reranker:
+  enabled: false
+eval:
+  judge_llm:
+    provider: openai
+    base_url: null
+    model: null
+    api_key_env: null
+    temperature: 0
+    retries: 3
+  embeddings: # present but unused by the chosen ragas metrics this milestone
+    provider: openai
+    base_url: null
+    model: null
+    dimensions: null
+    api_key_env: null
+  limit: null
+gold_page_offset: 1 # additive adjustment: gold page (0-indexed) -> served page (1-indexed)
+numeric_tolerance: 0.01 # relative tolerance for numeric match (1%)
