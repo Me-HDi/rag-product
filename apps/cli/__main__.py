@@ -20,7 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    print(f"apps.cli {args.command}: not implemented yet (thin scaffolding; wired by a later ticket)")
+    print(f"apps.cli {args.command}: not implemented yet — wired by a later ticket")
     return 0
 
 

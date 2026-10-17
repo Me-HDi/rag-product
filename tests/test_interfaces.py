@@ -1,6 +1,6 @@
 """Smoke contract for the four provider-agnostic interfaces (ADR-0001 tests at the seams)."""
 
-from rag_core import Chunk, Embeddings, LLM, Retriever, Reranker
+from rag_core import LLM, Chunk, Embeddings, Reranker, Retriever
 
 
 class FakeLLM:

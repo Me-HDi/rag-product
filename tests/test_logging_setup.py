@@ -5,6 +5,7 @@ import json
 import logging
 
 import pytest
+
 from rag_core import logging_setup
 from rag_core.logging_setup import JsonLineFormatter, configure_run_logging, log_stage, stage_logger
 
@@ -38,7 +39,11 @@ def test_format_stage_record_is_one_json_line_with_payload_fields():
 def test_log_stage_emits_exact_record_through_the_stage_logger(staged):
     log_stage("generate", 120.25, citations=3)
 
-    assert json.loads(staged.getvalue()) == {"stage": "generate", "latency_ms": 120.25, "citations": 3}
+    assert json.loads(staged.getvalue()) == {
+        "stage": "generate",
+        "latency_ms": 120.25,
+        "citations": 3,
+    }
 
 
 def test_log_stage_also_writes_to_the_per_run_file(tmp_path):

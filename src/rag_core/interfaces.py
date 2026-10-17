@@ -16,7 +16,7 @@ SparseVector = tuple[Sequence[int], Sequence[float]]  # (indices, values)
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """Unit of retrieval (GLOSSARY): carries doc/doc_name, served page, section_path, chunk_hash, text."""
+    """Unit of retrieval: doc_id, doc_name, served page, section_path, chunk_hash, text."""
 
     doc_id: str
     doc_name: str

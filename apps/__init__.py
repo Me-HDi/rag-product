@@ -1,1 +1,1 @@
-"""Thin argv entry-points over rag_core (invoked as `python -m apps.<app>`); no pipeline logic here."""
+"""Thin argv entry-points over rag_core; no pipeline logic lives here."""

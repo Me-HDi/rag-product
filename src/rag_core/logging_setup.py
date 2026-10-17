@@ -48,7 +48,9 @@ def log_stage(stage: str, latency_ms: float, **payload_fields: Any) -> None:
     stage_logger.info(format_stage_record_dict(stage, latency_ms, **payload_fields))
 
 
-def format_stage_record_dict(stage: str, latency_ms: float, **payload_fields: Any) -> dict[str, Any]:
+def format_stage_record_dict(
+    stage: str, latency_ms: float, **payload_fields: Any
+) -> dict[str, Any]:
     """The record payload as a dict; `log_stage` sends it through the stage logger."""
     record: dict[str, Any] = {"stage": stage, "latency_ms": latency_ms}
     record.update(payload_fields)

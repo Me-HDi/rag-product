@@ -1,6 +1,7 @@
 """Config layering contract: base config + named overlay deep-merge, name recorded on the result."""
 
 import yaml
+
 from rag_core.config import Config, deep_merge, load_config
 
 

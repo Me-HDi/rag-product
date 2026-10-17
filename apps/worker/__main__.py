@@ -12,7 +12,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Ingest the doc-selection list Filings and control the docs_active alias.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    ingest = sub.add_parser("ingest", help="Parse, chunk and embed the Filings; replace stale points.")
+    ingest = sub.add_parser(
+        "ingest", help="Parse, chunk and embed the Filings; replace stale points."
+    )
     ingest.add_argument("--config", default=None, help="Named config layered over the base config.")
     alias = sub.add_parser("alias", help="Switch the docs_active alias without re-ingesting.")
     alias.add_argument("--config", default=None, help="Named config layered over the base config.")
@@ -21,7 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    print(f"apps.worker {args.command}: not implemented yet (thin scaffolding; wired by a later ticket)")
+    print(f"apps.worker {args.command}: not implemented yet — wired by a later ticket")
     return 0
 
 
