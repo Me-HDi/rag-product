@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] pytest green with tests for config layering (base + named overlay deep merge; config name recorded on result) and the JSONL stage-logger contract (per-stage record carries stage name, latency, and payload fields)
 - [ ] the four interfaces exist as Protocols consumed by nothing yet but ready as the system's seams
