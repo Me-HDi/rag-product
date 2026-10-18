@@ -36,6 +36,12 @@ class TestCollectionNaming:
             "docs_openai_text_embedding_3_small_v1"
         )
 
+    def test_active_free_tier_model_names_its_collection(self):
+        # digits survive sanitization (`1b` is alphanumeric); the colon suffix runs together
+        assert ingest.collection_for_model("nvidia/nemotron-3-embed-1b:free") == (
+            "docs_nvidia_nemotron_3_embed_1b_free_v1"
+        )
+
     def test_punctuation_runs_collapse_into_a_single_underscore(self):
         assert ingest.collection_for_model("org/model//with---runs") == (
             "docs_org_model_with_runs_v1"

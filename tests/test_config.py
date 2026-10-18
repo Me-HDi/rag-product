@@ -26,11 +26,15 @@ def test_base_defaults_match_the_spec(tmp_path):
         "base_url",
         "model",
         "dimensions",
+        "send_dimensions",
         "api_key_env",
         "batch_size",
+        "retries",
         "tokenizer",
         "sparse",
     }
+    assert config["embeddings"]["send_dimensions"] is False  # native-dims serving default
+    assert int(config["embeddings"]["retries"]) > 0  # 429 backoff is configured
     assert config["embeddings"]["model"] == "BAAI/bge-m3"  # the ACTIVE model (spec stack)
     assert config["embeddings"]["dimensions"] == 1024
     assert set(config["store"]) == {"url", "alias", "upsert_batch_size"}
@@ -41,6 +45,26 @@ def test_base_defaults_match_the_spec(tmp_path):
     assert set(config["eval"]) >= {"judge_llm", "embeddings", "limit"}
     assert config["gold_page_offset"] == 1
     assert config["numeric_tolerance"] == 0.01
+
+
+def test_active_named_config_carries_the_free_tier_hosted_block():
+    """configs/default.yaml IS the active named config: a hosted free-tier embeddings block."""
+    from rag_core.config import load_config
+
+    embeddings_block = load_config("default")["embeddings"]
+
+    assert embeddings_block["base_url"] == "https://openrouter.ai/api/v1"
+    assert embeddings_block["model"] == "nvidia/nemotron-3-embed-1b:free"
+    assert embeddings_block["dimensions"] == 2048  # the model's NATIVE dimension
+    assert embeddings_block["send_dimensions"] is False  # never send `dimensions` to this model
+    assert embeddings_block["tokenizer"] == "nvidia/Nemotron-3-Embed-1B-BF16"
+    assert isinstance(embeddings_block["api_key"], str) and embeddings_block["api_key"]
+    # dimension collection name matches the sanitizer contract
+    from rag_core import ingest
+
+    assert ingest.collection_for_model(str(embeddings_block["model"])) == (
+        "docs_nvidia_nemotron_3_embed_1b_free_v1"
+    )
 
 
 def test_overlay_wins_over_nested_base_keys(tmp_path):

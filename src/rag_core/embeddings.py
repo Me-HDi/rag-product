@@ -6,7 +6,13 @@ ADR-0001 the active endpoint comes entirely from config (hosted here, local TEI
 as the compose fallback), so an endpoint swap is an edit, not a refactor.
 Batches flow through a `transport` seam (the only networked spot, one function)
 and arrive flattened back into one vector list per input text. Response usage
-fields are summed into `total_prompt_tokens` for cost accounting.
+fields are summed into `total_prompt_tokens` for cost accounting. Free-tier
+hosting rate-limits: 429 responses retry with exponential backoff (`retries`,
+config-declared). The `dimensions` request parameter is NEVER sent by default
+(`send_dimensions`): the collection is sized by the model's NATIVE dimension
+(config `embeddings.dimensions`), which several served models reject as a
+request parameter — `probe_endpoint` asserts the returned vector length
+against that config value instead.
 
 Sparse: FastEmbed's BM25 (`Qdrant/bm25`, idf-corrected against the collection's
 own statistics per the `Modifier.IDF` index) computed client-side — the served
@@ -20,6 +26,7 @@ All of it is assembled config-driven into one object satisfying the
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -31,7 +38,17 @@ from typing import Any
 Transport = Callable[[str, dict], Any]
 
 DEFAULT_DENSE_BATCH_SIZE = 16  # texts per /v1/embeddings request
+DEFAULT_RETRIES = 5  # 429 rate-limit retry attempts (free-tier hosting rate-limits)
 QDRANT_BM25 = "Qdrant/bm25"
+
+
+class TransportError(RuntimeError):
+    """A transport-level HTTP failure, carrying the status code for retry decisions."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(f"embeddings request failed [{status}]: {detail}")
+        self.status = status
+        self.detail = detail
 
 
 def urllib_transport(api_key: str | None = None) -> Transport:
@@ -49,7 +66,7 @@ def urllib_transport(api_key: str | None = None) -> Transport:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
-            raise RuntimeError(f"embeddings request failed [{error.code}]: {detail}") from error
+            raise TransportError(error.code, detail) from error
 
     return post
 
@@ -71,7 +88,10 @@ class EndpointEmbeddings:
         transport: Transport | None = None,
         batch_size: int = DEFAULT_DENSE_BATCH_SIZE,
         dimensions: int | None = None,
+        send_dimensions: bool = False,
+        retries: int = DEFAULT_RETRIES,
         api_key: str | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
         base_url = base_url.rstrip("/")
         self.base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
@@ -79,6 +99,9 @@ class EndpointEmbeddings:
         self.transport = transport if transport is not None else urllib_transport(api_key)
         self.batch_size = max(1, int(batch_size))
         self.dimensions = dimensions
+        self.send_dimensions = bool(send_dimensions)
+        self.retries = max(0, int(retries))
+        self.sleeper = sleeper
         self.total_prompt_tokens = 0  # summed response usage, for cost accounting
 
     @property
@@ -86,12 +109,36 @@ class EndpointEmbeddings:
         """The OpenAI-compatible embeddings route this adapter posts to."""
         return f"{self.base_url}/embeddings"
 
+    def request_payload(self, input_texts: list[str]) -> dict:
+        """One request body. `dimensions` goes out ONLY when the config asks for it:
+        several served models reject a dimensions parameter and serve their NATIVE
+        dimension, which the collection is sized by instead (config embeddings.dimensions).
+        """
+        payload: dict = {"model": self.model, "input": input_texts}
+        if self.send_dimensions and self.dimensions is not None:
+            payload["dimensions"] = self.dimensions
+        return payload
+
+    def _post_once(self, payload: dict) -> Any:
+        return self.transport(self.route, payload)
+
+    def _transport_with_retries(self, payload: dict) -> Any:
+        """One transport call, retrying ONLY 429 rate limits with backoff (2s, 4s, 8s...)."""
+        for attempt in range(self.retries + 1):
+            try:
+                return self._post_once(payload)
+            except TransportError as error:
+                if error.status != 429 or attempt >= self.retries:
+                    raise
+                self.sleeper(min(30.0, 2.0 ** (attempt + 1)))
+        raise TransportError(429, "unreachable: retry loop exhausted")  # pragma: no cover
+
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed texts in batches; return one dense vector per text, input order kept."""
         vectors: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):
             batch = list(texts[start : start + self.batch_size])
-            response = self.transport(self.route, {"model": self.model, "input": batch})
+            response = self._transport_with_retries(self.request_payload(batch))
             usage = response.get("usage") if isinstance(response, Mapping) else None
             if usage and usage.get("prompt_tokens"):
                 self.total_prompt_tokens += int(usage["prompt_tokens"])
@@ -143,11 +190,46 @@ class EmbeddingClient:
         return self.sparse.embed_sparse(texts)
 
 
+def probe_endpoint(
+    embedder: Any,
+    *,
+    expected_dimensions: int,
+    texts: Sequence[str] = ("hello world", "second probe text"),
+) -> dict:
+    """Boot-check the configured route BEFORE anything is created: one small embed.
+
+    Asserts the served vector length equals the config dimension the collection
+    will be sized by — a mismatch must STOP the run (no collection bootstrap on a
+    wrong-sized contract), never be worked around with a guessed size. Returns an
+    artifact-ready dict (model id, served dims, latency, usage) — never the key.
+    """
+    dense = getattr(embedder, "dense", embedder)
+    started = time.perf_counter()
+    vectors = embedder.embed(list(texts))
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    dims = [len(vector) for vector in vectors]
+    if any(dim != expected_dimensions for dim in dims):
+        raise ValueError(
+            f"probe failed: served dense dims {sorted(set(dims))} but config expects "
+            f"{expected_dimensions} — refusing to bootstrap a collection on this contract"
+        )
+    return {
+        "model": str(getattr(dense, "model", "")),
+        "route": str(getattr(dense, "route", "")),
+        "texts": len(vectors),
+        "dense_dims": dims if len(set(dims)) > 1 else dims[0],
+        "latency_ms": latency_ms,
+        "prompt_tokens": getattr(dense, "total_prompt_tokens", 0),
+        "send_dimensions": bool(getattr(dense, "send_dimensions", False)),
+    }
+
+
 def embeddings_from_config(config: Mapping[str, Any]) -> EmbeddingClient:
     """The `Embeddings` the config's `embeddings:` block describes.
 
     Provider details live only here (ADR-0001): base_url, model, dimensions,
-    batch size, api key resolved through `api_key_env`, and the sparse
+    batch size, whether the `dimensions` request parameter goes out at all,
+    rate-limit retries, api key resolved through the block, and the sparse
     sub-block naming the client-side BM25 model. The sparse model materializes
     on first use — building never touches the network.
     """
@@ -163,6 +245,8 @@ def embeddings_from_config(config: Mapping[str, Any]) -> EmbeddingClient:
         str(block["model"]),
         batch_size=int(block.get("batch_size") or DEFAULT_DENSE_BATCH_SIZE),
         dimensions=int(dims) if dims else None,
+        send_dimensions=bool(block.get("send_dimensions")),
+        retries=int(block.get("retries") or DEFAULT_RETRIES),
         api_key=api_key,
     )
     sparse_block = block.get("sparse") or {}

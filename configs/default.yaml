@@ -1,7 +1,7 @@
 # The ACTIVE named config over `rag_core/base.yaml` (deep merge) — the hosted
-# embeddings endpoint per the current operator decision. Local TEI stays
-# composed in docker-compose.yml as the local fallback position (its route is
-# proportional to the base.yaml defaults, not this overlay).
+# free-tier embeddings endpoint per the current operator decision. Local TEI
+# stays composed in docker-compose.yml as the local fallback position (its
+# route follows the base.yaml defaults, not this overlay).
 #
 # Secrets never live here: the API key the adapter uses is merged LAST from the
 # git-ignored `configs/secrets.yaml` as `embeddings.api_key` (raw value) — the
@@ -10,14 +10,22 @@ embeddings:
   # OpenAI-compatible embeddings served hosted (verified route:
   # POST https://openrouter.ai/api/v1/embeddings with model/input).
   base_url: https://openrouter.ai/api/v1
-  model: openai/text-embedding-3-small # the ACTIVE embedding model
-  dimensions: 1536 # the collection's `dense` VectorParams size comes from here
-  batch_size: 128 # texts per /v1/embeddings request (hosted: larger steady batches)
-  # The tokenizer the HybridChunker budgets chunks against: the model's own BPE
-  # (OpenAI text-embedding-3-* = cl100k_base, a tiktoken encoding — not an HF
-  # hub tokenizer). Resolves ONCE (lru_cache) per process; remove this key to
-  # fall back to the embedding model name resolved as an HF tokenizer id.
-  tokenizer: cl100k_base
+  model: nvidia/nemotron-3-embed-1b:free # the ACTIVE embedding model (free tier)
+  dimensions: 2048 # the model's NATIVE dimension — the collection `dense` size comes from here
+  send_dimensions: false # NEVER send `dimensions` in requests: this model rejects a
+  # reduced-dims parameter (NVIDIA NIM support matrix: dims must be 2048 or absent);
+  # the collection is sized by the config above and `probe_endpoint` asserts the
+  # served vector length against it before any bootstrap.
+  batch_size: 64 # texts per embeddings request (free-tier friendly: ~160 requests for the corpus)
+  retries: 5 # 429 rate-limit retries with exponential backoff (free tier rate-limits)
+  # The chunker's tokenizer: the model's own architecture (a Ministral-3-3B-derived
+  # pruned backbone). Resolved from the model's own ungated HF release — the pure
+  # text embedding repo carries the same `tokenizer.json`/`tokenizer_config.json`
+  # as the upstream `mistralai/Ministral-3-3B-Instruct-2512` (which also ships
+  # `tokenizer.json`/`tekken.json` but wraps them in the multimodal mistral-common
+  # packaging). Chunk token counts only set chunk SIZE, and every chunk stays far
+  # under the model's 4096-token validated input limit.
+  tokenizer: nvidia/Nemotron-3-Embed-1B-BF16
   sparse: # client-side BM25 (fastembed) — hosted endpoints serve no sparse route
     model: Qdrant/bm25
     requires_idf: true

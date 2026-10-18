@@ -238,6 +238,13 @@ def run_ingest(args: argparse.Namespace) -> int:
         print(f"fetch problems: {sorted(problems)} — those Filings cannot ingest this run")
 
     embedder = embeddings.embeddings_from_config(config)
+    # boot-check the configured route BEFORE anything is created: the probe embeds
+    # two sample texts and asserts the served vector length against the config
+    # dimension the collection will be sized by — a mismatch fails the run here
+    probe_info = embeddings.probe_endpoint(
+        embedder, expected_dimensions=int(config["embeddings"]["dimensions"])
+    )
+    log_stage("probe", 0.0, **probe_info)
     store_block = config["store"]
     client = store_client(config)
 

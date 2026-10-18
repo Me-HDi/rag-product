@@ -93,6 +93,39 @@ class TestDenseEndpointEmbeddings:
         assert adapter.embed([]) == []
         assert transport.calls == []
 
+    def test_dimensions_parameter_is_not_sent_by_default(self):
+        """Native-dims serving: no `dimensions` in the body unless config asks for it."""
+        transport = FakeTransport()
+        adapter = embeddings.EndpointEmbeddings(
+            "https://openrouter.ai/api/v1",
+            "nvidia/nemotron-3-embed-1b:free",
+            transport=transport,
+            dimensions=2048,
+        )
+
+        adapter.embed(["x"])
+
+        assert transport.calls[0][1] == {"model": "nvidia/nemotron-3-embed-1b:free", "input": ["x"]}
+        assert "dimensions" not in transport.calls[0][1]
+
+    def test_dimensions_parameter_goes_out_when_config_asked_for_it(self):
+        transport = FakeTransport(dim=12)
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=transport,
+            dimensions=12,
+            send_dimensions=True,
+        )
+
+        adapter.embed(["x"])
+
+        assert transport.calls[0][1] == {
+            "model": "some/model",
+            "input": ["x"],
+            "dimensions": 12,
+        }
+
     def test_usage_is_recorded_for_cost_accounting(self):
         class UsageTransport:
             def __init__(self) -> None:
@@ -115,6 +148,102 @@ class TestDenseEndpointEmbeddings:
         adapter.embed(["a", "b", "c"])
 
         assert adapter.total_prompt_tokens == 100 * transport.calls
+
+    def test_rate_limit_429_retries_with_backoff_then_succeeds(self):
+        class RateLimitedTransport:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, url: str, payload: dict) -> dict:
+                self.calls += 1
+                if self.calls == 1:
+                    raise embeddings.TransportError(429, '{"error": "rate limited"}')
+                return {"data": [{"index": 0, "embedding": [1.0]}]}
+
+        sleeps: list[float] = []
+        transport = RateLimitedTransport()
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=transport,
+            sleeper=sleeps.append,
+        )
+
+        vectors = adapter.embed(["x"])
+
+        assert vectors == [[1.0]]
+        assert transport.calls == 2  # the 429 was retried exactly once
+        assert sleeps == [2.0]  # exponential backoff starts at 2s, designed to scale
+
+    def test_rate_limit_429_gives_up_after_the_configured_retries(self):
+        sleeps: list[float] = []
+
+        def always_limited(url: str, payload: dict) -> dict:
+            raise embeddings.TransportError(429, "rate limited")
+
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=always_limited,
+            retries=3,
+            sleeper=sleeps.append,
+        )
+
+        with pytest.raises(embeddings.TransportError):
+            adapter.embed(["x"])
+
+        assert sleeps == [2.0, 4.0, 8.0]  # retry-1 .. retries, capped growth
+
+    def test_non_rate_limit_errors_are_never_retried(self):
+        sleeps: list[float] = []
+
+        def broken(url: str, payload: dict) -> dict:
+            raise embeddings.TransportError(402, "payment required")
+
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=broken,
+            sleeper=sleeps.append,
+        )
+
+        with pytest.raises(embeddings.TransportError) as box:
+            adapter.embed(["x"])
+
+        assert box.value.status == 402
+        assert sleeps == []  # no retry: 402 is a dead end, not a rate limit
+
+
+class TestEndpointProbe:
+    def test_probe_reports_dims_usage_and_latency_for_a_correct_contract(self):
+        transport = FakeTransport(dim=2048)
+        embedder = embeddings.EmbeddingClient(
+            dense=embeddings.EndpointEmbeddings(
+                "https://host.example/api/v1",
+                "nvidia/nemotron-3-embed-1b:free",
+                transport=transport,
+            ),
+            sparse=embeddings.Bm25SparseClient(model=object()),
+        )
+
+        info = embeddings.probe_endpoint(embedder, expected_dimensions=2048)
+
+        assert info["dense_dims"] == 2048
+        assert info["texts"] == 2
+        assert info["model"] == "nvidia/nemotron-3-embed-1b:free"
+        assert info["latency_ms"] >= 0
+
+    def test_probe_refuses_the_bootstrap_when_served_dims_disagree(self):
+        transport = FakeTransport(dim=2047)
+        embedder = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1", "nvidia/nemotron-3-embed-1b:free", transport=transport
+        )
+
+        with pytest.raises(ValueError) as box:
+            embeddings.probe_endpoint(embedder, expected_dimensions=2048)
+
+        assert "2047" in str(box.value) and "2048" in str(box.value)
+        assert "refusing to bootstrap" in str(box.value)
 
 
 class TestSparseBm25Client:
@@ -187,17 +316,21 @@ class TestCompositeEmbeddings:
         config = {
             "embeddings": {
                 "base_url": "https://openrouter.ai/api/v1",
-                "model": "openai/text-embedding-3-small",
-                "dimensions": 1536,
-                "batch_size": 128,
+                "model": "nvidia/nemotron-3-embed-1b:free",
+                "dimensions": 2048,
+                "send_dimensions": False,
+                "retries": 5,
+                "batch_size": 64,
                 "sparse": {"model": "Qdrant/bm25"},
             }
         }
         # the dense half builds without touching the network (lazy sparse model)
         client = embeddings.embeddings_from_config(config)
-        assert client.dense.model == "openai/text-embedding-3-small"
-        assert client.dense.batch_size == 128
-        assert client.dense.dimensions == 1536
+        assert client.dense.model == "nvidia/nemotron-3-embed-1b:free"
+        assert client.dense.batch_size == 64
+        assert client.dense.dimensions == 2048
+        assert client.dense.send_dimensions is False
+        assert client.dense.retries == 5
         assert client.dense.base_url == "https://openrouter.ai/api/v1"
         assert client.dense.route == "https://openrouter.ai/api/v1/embeddings"
 

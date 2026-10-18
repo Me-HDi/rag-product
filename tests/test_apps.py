@@ -77,6 +77,7 @@ def test_worker_ingest_run_is_logged_and_idempotent_offline(
         "embeddings_from_config",
         lambda config: NoopEmbedder(),
     )
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
     monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
     monkeypatch.setattr(
         worker.parsing,
@@ -127,6 +128,7 @@ def test_worker_ingest_run_with_limit_never_prunes_or_publishes(
     client = FakeClient()
     monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
     monkeypatch.setattr(worker.embeddings, "embeddings_from_config", lambda config: NoopEmbedder())
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
     monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
     monkeypatch.setattr(
         worker.parsing,
@@ -182,6 +184,7 @@ def test_worker_ingest_sizes_the_collection_from_config_dimensions(
     client = FakeClient()
     monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
     monkeypatch.setattr(worker.embeddings, "embeddings_from_config", lambda config: NoopEmbedder())
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
     monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
     monkeypatch.setattr(
         worker.parsing, "parse_filing", lambda name, **_: _replace(unit_parsed_filing, name)
