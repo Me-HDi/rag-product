@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (chunks must exist), 01 (compose/services, TEI, adapter seams).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] `docker compose up` starts Qdrant and TEI; TEI serves the OpenAI-compatible embeddings route for the configured model with 1024 dimensions
 - [ ] ingest CLI ingests the full doc-selection list; a stored point's payload matches its Chunks (spot check)
