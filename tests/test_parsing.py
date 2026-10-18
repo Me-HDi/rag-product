@@ -1,15 +1,59 @@
-"""Fetch-contract for Filing PDFs: only missing files are fetched; a re-run fetches nothing.
+"""Fetch- and parse-cache contracts for Filing PDFs; no test touches PDFs or network.
 
-The fetch seam is the injected `fetch(target, url)` callable, so no test touches the
-network. The real stubborn fetcher's retry/UA behavior is unit-tested below with fake
-fetches; live downloads are validated by the acceptance run.
+The fetch seam is the injected `fetch(target, url)` callable and the parse seam the
+injected `parse(pdf) -> DoclingDocument`, so unit tests are offline. The real stubborn
+fetcher's retry/UA behavior and the real parse stage logs (`cached: true` on cache
+hits — the acceptance hook that a re-chunk run re-parses nothing) are shaped here;
+live downloads and real Docling parses are validated by the acceptance run.
 """
 
+import io
+import json
+import logging
 import urllib.error
 from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+from docling_core.types.doc import DoclingDocument
 
 from rag_core import parsing
-from rag_core.parsing import fetch_pdfs, stubborn_http_fetch
+from rag_core.logging_setup import JsonLineFormatter, stage_logger
+from rag_core.parsing import fetch_pdfs, parse_filing, stubborn_http_fetch
+
+
+@pytest.fixture()
+def staged():
+    """Capture log_stage output through the public stage logger with a scratch sink."""
+    buffer = io.StringIO()
+    handler = logging.StreamHandler(buffer)
+    handler.setFormatter(JsonLineFormatter())
+    stage_logger.addHandler(handler)
+    try:
+        yield buffer
+    finally:
+        stage_logger.removeHandler(handler)
+        handler.close()
+
+
+def fake_parse(document: DoclingDocument):
+    """A parse seam recording every call; each call would be a re-parse to catch."""
+    calls: list[Path] = []
+
+    def parse(pdf_path: Path) -> DoclingDocument:
+        calls.append(pdf_path)
+        return document
+
+    parse.calls = calls  # type: ignore[attr-defined]
+    return parse
+
+
+def seed_pdf(data_dir: Path, doc_name: str, content: bytes = b"%PDF-1.4 unit") -> Path:
+    pdf_dir = data_dir / "pdfs"
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    pdf = pdf_dir / f"{doc_name}.pdf"
+    pdf.write_bytes(content)
+    return pdf
 
 
 def write_doc_info(tmp_path, rows: Sequence[dict]):
@@ -170,3 +214,61 @@ def test_stubborn_fetch_gives_up_immediately_on_permanent_client_errors(tmp_path
         )
 
     assert sleeps == []
+
+
+def test_missing_pdf_raises_a_fetch_first_error_not_an_opaque_crash(tmp_path):
+    with pytest.raises(FileNotFoundError, match="fetch"):
+        parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=tmp_path / "cache")
+
+
+def test_first_parse_reparses_and_caches_while_second_loads_the_cache(tmp_path, staged):
+    seed_pdf(tmp_path, "AMD_2022_10K")
+    parse = fake_parse(DoclingDocument(name="amdk"))
+    cache_dir = tmp_path / "parse_cache"
+
+    first = parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=cache_dir, parse=parse)
+    second = parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=cache_dir, parse=parse)
+
+    assert len(parse.calls) == 1  # the second run parsed nothing
+    assert first.doc_name == second.doc_name == "AMD_2022_10K"
+    assert (first.cached, second.cached) == (False, True)
+    assert cache_dir.glob("*.json")  # the parse cache actually stored the document
+
+    records = [json.loads(line) for line in staged.getvalue().splitlines()]
+    assert [record["stage"] for record in records] == ["parse", "parse"]
+    assert [record["cached"] for record in records] == [False, True]
+    assert {record["doc_name"] for record in records} == {"AMD_2022_10K"}
+    assert len({record["key"] for record in records}) == 1  # one stable filing identity
+
+
+def test_cache_key_pins_filing_identity_doc_name_pdf_sha_and_docling(tmp_path, staged):
+    pdf = seed_pdf(tmp_path, "AMD_2022_10K", b"%PDF-1.4 alpha version")
+    parse = fake_parse(DoclingDocument(name="amdk"))
+
+    parsing.parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=tmp_path / "cache", parse=parse)
+
+    records = [json.loads(line) for line in staged.getvalue().splitlines()]
+    key = records[0]["key"]
+    sha = parsing.file_sha256(pdf)
+    pdf_digested = f"{sha[:16]}"
+    assert records[0]["doc_name"] == "AMD_2022_10K"
+    assert f"-{pdf_digested}-" in key
+    assert key == parsing.parse_cache_key(
+        "AMD_2022_10K", sha, docling_version=parsing.docling_version()
+    )
+    cache_file = next((tmp_path / "cache").glob("*.json"))
+    assert cache_file.name == f"{key}.json"
+
+
+def test_parse_cache_identity_follows_the_pdf_bytes(tmp_path):
+    """A different PDF is a different Filing identity: no cache hit across content."""
+    parse = fake_parse(DoclingDocument(name="amdk"))
+    cache_dir = tmp_path / "cache"
+
+    seed_pdf(tmp_path, "AMD_2022_10K", b"%PDF-1.4 first bytes")
+    parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=cache_dir, parse=parse)
+
+    seed_pdf(tmp_path, "AMD_2022_10K", b"%PDF-1.4 replaced bytes")
+    parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=cache_dir, parse=parse)
+
+    assert len(parse.calls) == 2  # identity changed: the cache may not answer for it
