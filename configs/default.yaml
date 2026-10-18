@@ -1,0 +1,23 @@
+# The ACTIVE named config over `rag_core/base.yaml` (deep merge) — the hosted
+# embeddings endpoint per the current operator decision. Local TEI stays
+# composed in docker-compose.yml as the local fallback position (its route is
+# proportional to the base.yaml defaults, not this overlay).
+#
+# Secrets never live here: the API key the adapter uses is merged LAST from the
+# git-ignored `configs/secrets.yaml` as `embeddings.api_key` (raw value) — the
+# adapter receives it via config and never logs or stores it.
+embeddings:
+  # OpenAI-compatible embeddings served hosted (verified route:
+  # POST https://openrouter.ai/api/v1/embeddings with model/input).
+  base_url: https://openrouter.ai/api/v1
+  model: openai/text-embedding-3-small # the ACTIVE embedding model
+  dimensions: 1536 # the collection's `dense` VectorParams size comes from here
+  batch_size: 128 # texts per /v1/embeddings request (hosted: larger steady batches)
+  # The tokenizer the HybridChunker budgets chunks against: the model's own BPE
+  # (OpenAI text-embedding-3-* = cl100k_base, a tiktoken encoding — not an HF
+  # hub tokenizer). Resolves ONCE (lru_cache) per process; remove this key to
+  # fall back to the embedding model name resolved as an HF tokenizer id.
+  tokenizer: cl100k_base
+  sparse: # client-side BM25 (fastembed) — hosted endpoints serve no sparse route
+    model: Qdrant/bm25
+    requires_idf: true

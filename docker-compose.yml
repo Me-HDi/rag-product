@@ -33,6 +33,7 @@ services:
       --model-id BAAI/bge-m3
       --pooling cls
       --auto-truncate
+      --max-batch-tokens 2048
       --port 80
     ports:
       - "8081:80" # OpenAI-compatible route: http://localhost:8081/v1/embeddings
@@ -42,8 +43,8 @@ services:
       test: ["CMD-SHELL", "curl -sf http://localhost:80/health || exit 1"]
       interval: 15s
       timeout: 5s
-      retries: 60
-      start_period: 15m
+      retries: 120
+      start_period: 5m
 
   # --- Inactive per ADR-0001 + spec Out of Scope: uncomment when used ------------
   # reranker (TEI, bge-reranker-v2-m3): implemented behind rag_core.reranker but

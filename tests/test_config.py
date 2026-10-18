@@ -28,6 +28,7 @@ def test_base_defaults_match_the_spec(tmp_path):
         "dimensions",
         "api_key_env",
         "batch_size",
+        "tokenizer",
         "sparse",
     }
     assert config["embeddings"]["model"] == "BAAI/bge-m3"  # the ACTIVE model (spec stack)

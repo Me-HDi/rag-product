@@ -29,6 +29,42 @@ def test_tokenizer_cache_gate_reports_presence_truthfully(tmp_path, monkeypatch)
     assert chunking.hf_tokenizer_cached(EMBEDDING_MODEL) is True
 
 
+def test_tiktoken_encoding_names_classify_as_tiktoken_not_hf():
+    """The registry split: OpenAI-model BPEs are tiktoken encodings, model ids are HF ids."""
+    assert chunking.is_tiktoken_encoding("cl100k_base") is True
+    assert chunking.is_tiktoken_encoding("o200k_base") is True
+    assert chunking.is_tiktoken_encoding(EMBEDDING_MODEL) is False
+    assert chunking.is_tiktoken_encoding("cl100k_base ") is False  # exact names only
+
+
+def test_tokenizer_spec_dispatches_tiktoken_names_to_the_openai_tokenizer(monkeypatch):
+    """`cl100k_base` (the text-embedding-3 tokenizer) resolves via the tiktoken route ONCE."""
+    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+
+    stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=512)
+    sent = {}
+
+    def fake_builder(encoding_name: str, max_tokens: int):
+        sent.update(encoding_name=encoding_name, max_tokens=max_tokens)
+        return stands_in
+
+    monkeypatch.setattr(chunking, "tiktoken_tokenizer", fake_builder)
+
+    resolved = resolve_embedding_tokenizer("cl100k_base")
+
+    assert resolved is stands_in
+    assert sent == {"encoding_name": "cl100k_base", "max_tokens": chunking.CHUNK_MAX_TOKENS}
+
+
+def test_tokenizer_spec_passes_base_tokenizers_through_unchanged():
+    """Prepared tokenizer objects (offline tests) never touch a registry at all."""
+    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+
+    stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=512)
+
+    assert resolve_embedding_tokenizer(stands_in) is stands_in
+
+
 @pytest.mark.skipif(
     not chunking.hf_tokenizer_cached(EMBEDDING_MODEL),
     reason="no local HF cache for the BAAI/bge-m3 tokenizer — run the parse demo first "

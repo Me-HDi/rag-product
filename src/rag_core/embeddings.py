@@ -1,11 +1,12 @@
 """Embeddings adapters: dense vectors from an OpenAI-compatible endpoint, sparse client-side.
 
-Dense: every model endpoint exposing `POST {base_url}/v1/embeddings` with
-`{"model": ..., "input": [texts]}` — per ADR-0001 this is the local TEI service
-serving bge-m3, but the adapter knows only the route: base_url, model, api key
-and batch size come entirely from config, so an endpoint swap is an edit, not a
-refactor. Batches flow through a `transport` seam (the only networked spot, one
-function) and arrive flattened back into one vector list per input text.
+Dense: every model endpoint exposing `POST {base_url}/embeddings` with
+`{"model": ..., "input": [texts]}` under an OpenAI-style `/v1` API root — per
+ADR-0001 the active endpoint comes entirely from config (hosted here, local TEI
+as the compose fallback), so an endpoint swap is an edit, not a refactor.
+Batches flow through a `transport` seam (the only networked spot, one function)
+and arrive flattened back into one vector list per input text. Response usage
+fields are summed into `total_prompt_tokens` for cost accounting.
 
 Sparse: FastEmbed's BM25 (`Qdrant/bm25`, idf-corrected against the collection's
 own statistics per the `Modifier.IDF` index) computed client-side — the served
@@ -54,7 +55,13 @@ def urllib_transport(api_key: str | None = None) -> Transport:
 
 
 class EndpointEmbeddings:
-    """Dense embeddings from one OpenAI-compatible `{base_url}/v1/embeddings` route."""
+    """Dense embeddings from one OpenAI-compatible `{base_url}/embeddings` route.
+
+    `base_url` is OpenAI-style: it names the `/v1` API root (`https://host/api/v1`,
+    or a bare address which gets `/v1` appended), and the route is the
+    embeddings resource under it — the same shape TEI and every
+    OpenAI-compatible host expose.
+    """
 
     def __init__(
         self,
@@ -66,16 +73,18 @@ class EndpointEmbeddings:
         dimensions: int | None = None,
         api_key: str | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/").removesuffix("/v1")
+        base_url = base_url.rstrip("/")
+        self.base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
         self.model = model
         self.transport = transport if transport is not None else urllib_transport(api_key)
         self.batch_size = max(1, int(batch_size))
         self.dimensions = dimensions
+        self.total_prompt_tokens = 0  # summed response usage, for cost accounting
 
     @property
     def route(self) -> str:
         """The OpenAI-compatible embeddings route this adapter posts to."""
-        return f"{self.base_url}/v1/embeddings"
+        return f"{self.base_url}/embeddings"
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed texts in batches; return one dense vector per text, input order kept."""
@@ -83,6 +92,9 @@ class EndpointEmbeddings:
         for start in range(0, len(texts), self.batch_size):
             batch = list(texts[start : start + self.batch_size])
             response = self.transport(self.route, {"model": self.model, "input": batch})
+            usage = response.get("usage") if isinstance(response, Mapping) else None
+            if usage and usage.get("prompt_tokens"):
+                self.total_prompt_tokens += int(usage["prompt_tokens"])
             data = sorted(response["data"], key=lambda item: item["index"])
             vectors.extend([list(item["embedding"]) for item in data])
         return vectors
@@ -140,11 +152,11 @@ def embeddings_from_config(config: Mapping[str, Any]) -> EmbeddingClient:
     on first use — building never touches the network.
     """
     block = config["embeddings"]
-    api_key: str | None = None
-    if block.get("api_key_env"):
-        import os
+    # the key a config block resolves to: literal `api_key` (secrets.yaml) wins,
+    # else the `api_key_env` indirection — callers never print or store it
+    from rag_core.config import resolve_api_key
 
-        api_key = os.environ.get(str(block["api_key_env"])) or None
+    api_key = resolve_api_key(block)
     dims = block.get("dimensions")
     dense = EndpointEmbeddings(
         str(block["base_url"]),

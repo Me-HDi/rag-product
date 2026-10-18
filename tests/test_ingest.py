@@ -31,6 +31,11 @@ class TestCollectionNaming:
         # the ADR-0001 stack: BAAI/bge-m3 dense — the worked example from the spec
         assert ingest.collection_for_model("BAAI/bge-m3") == "docs_baai_bge_m3_v1"
 
+    def test_active_hosted_model_names_yet_another_collection(self):
+        assert ingest.collection_for_model("openai/text-embedding-3-small") == (
+            "docs_openai_text_embedding_3_small_v1"
+        )
+
     def test_punctuation_runs_collapse_into_a_single_underscore(self):
         assert ingest.collection_for_model("org/model//with---runs") == (
             "docs_org_model_with_runs_v1"

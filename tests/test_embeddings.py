@@ -32,55 +32,89 @@ class FakeTransport:
 
 class TestDenseEndpointEmbeddings:
     def test_posts_to_the_openai_compatible_route_with_model_and_input(self):
-        transport = FakeTransport(dim=1024)
+        transport = FakeTransport(dim=1536)
         adapter = embeddings.EndpointEmbeddings(
-            "http://localhost:8081", "BAAI/bge-m3", transport=transport
+            "https://openrouter.ai/api/v1", "openai/text-embedding-3-small", transport=transport
         )
 
         vectors = adapter.embed(["hello world"])
 
         url, payload = transport.calls[0]
-        assert url == "http://localhost:8081/v1/embeddings"
-        assert payload == {"model": "BAAI/bge-m3", "input": ["hello world"]}
-        assert len(vectors[0]) == 1024
+        assert url == "https://openrouter.ai/api/v1/embeddings"  # hosted /v1-style base
+        assert payload == {
+            "model": "openai/text-embedding-3-small",
+            "input": ["hello world"],
+        }
+        assert len(vectors[0]) == 1536
 
-    def test_trailing_slash_and_v1_in_base_url_are_tolerated(self):
+    def test_local_tei_route_follows_the_same_convention(self):
+        transport = FakeTransport(dim=1024)
         adapter = embeddings.EndpointEmbeddings(
-            "http://localhost:8081/", "BAAI/bge-m3", transport=FakeTransport()
+            "http://localhost:8081/v1", "BAAI/bge-m3", transport=transport
         )
-        transport_v1 = FakeTransport()
-        adapter_v1 = embeddings.EndpointEmbeddings(
-            "http://localhost:8081/v1", "BAAI/bge-m3", transport=transport_v1
+
+        adapter.embed(["hello"])
+
+        url, _ = transport.calls[0]
+        assert url == "http://localhost:8081/v1/embeddings"  # the TEI OpenAI-compatible route
+
+    def test_bare_host_urls_get_the_v1_route_appended(self):
+        transport = FakeTransport()
+        adapter = embeddings.EndpointEmbeddings(
+            "http://localhost:8081/", "BAAI/bge-m3", transport=transport
         )
 
         adapter.embed(["x"])
-        adapter_v1.embed(["x"])
 
-        # both spellings land on the same canonical route
-        assert adapter.transport.calls[0][0] == "http://localhost:8081/v1/embeddings"
-        assert transport_v1.calls[0][0] == "http://localhost:8081/v1/embeddings"
+        assert transport.calls[0][0] == "http://localhost:8081/v1/embeddings"
 
     def test_embed_splits_inputs_into_batches_under_the_batch_size(self):
         transport = FakeTransport()
         adapter = embeddings.EndpointEmbeddings(
-            "http://localhost:8081", "BAAI/bge-m3", transport=transport, batch_size=2
+            "https://openrouter.ai/api/v1",
+            "openai/text-embedding-3-small",
+            transport=transport,
+            batch_size=64,
         )
 
-        vectors = adapter.embed(["a", "b", "c", "d", "e"])
+        vectors = adapter.embed([f"t{i}" for i in range(130)])
 
-        assert [len(call[1]["input"]) for call in transport.calls] == [2, 2, 1]
-        assert len(vectors) == 5  # batches are flattened back into one vector list
+        assert [len(call[1]["input"]) for call in transport.calls] == [64, 64, 2]
+        assert len(vectors) == 130  # batches are flattened back into one vector list
         order = [payload["input"][0] for _, payload in transport.calls]
-        assert order == ["a", "c", "e"]
+        assert order == ["t0", "t64", "t128"]
 
     def test_empty_input_makes_no_call(self):
         transport = FakeTransport()
         adapter = embeddings.EndpointEmbeddings(
-            "http://localhost:8081", "BAAI/bge-m3", transport=transport
+            "https://openrouter.ai/api/v1", "openai/text-embedding-3-small", transport=transport
         )
 
         assert adapter.embed([]) == []
         assert transport.calls == []
+
+    def test_usage_is_recorded_for_cost_accounting(self):
+        class UsageTransport:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, url: str, payload: dict) -> dict:
+                self.calls += 1
+                return {
+                    "data": [
+                        {"index": i, "embedding": [0.0]} for i in range(len(payload["input"]))
+                    ],
+                    "usage": {"prompt_tokens": 100, "total_tokens": 100},
+                }
+
+        transport = UsageTransport()
+        adapter = embeddings.EndpointEmbeddings(
+            "https://openrouter.ai/api/v1", "openai/text-embedding-3-small", transport=transport
+        )
+
+        adapter.embed(["a", "b", "c"])
+
+        assert adapter.total_prompt_tokens == 100 * transport.calls
 
 
 class TestSparseBm25Client:
@@ -152,18 +186,20 @@ class TestCompositeEmbeddings:
     def test_builders_are_config_driven(self):
         config = {
             "embeddings": {
-                "base_url": "http://localhost:8081",
-                "model": "BAAI/bge-m3",
-                "dimensions": 1024,
-                "batch_size": 8,
+                "base_url": "https://openrouter.ai/api/v1",
+                "model": "openai/text-embedding-3-small",
+                "dimensions": 1536,
+                "batch_size": 128,
                 "sparse": {"model": "Qdrant/bm25"},
             }
         }
-        # the sparse model materializes lazily — building never touches the network
+        # the dense half builds without touching the network (lazy sparse model)
         client = embeddings.embeddings_from_config(config)
-        assert client.dense.model == "BAAI/bge-m3"
-        assert client.dense.batch_size == 8
-        assert client.dense.base_url == "http://localhost:8081"
+        assert client.dense.model == "openai/text-embedding-3-small"
+        assert client.dense.batch_size == 128
+        assert client.dense.dimensions == 1536
+        assert client.dense.base_url == "https://openrouter.ai/api/v1"
+        assert client.dense.route == "https://openrouter.ai/api/v1/embeddings"
 
 
 if __name__ == "__main__":

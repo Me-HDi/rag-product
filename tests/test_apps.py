@@ -146,6 +146,64 @@ def test_worker_ingest_run_with_limit_never_prunes_or_publishes(
     assert client.deletes == []  # limited run prunes nothing
 
 
+def test_worker_ingest_sizes_the_collection_from_config_dimensions(
+    tmp_path, monkeypatch, unit_parsed_filing
+):
+    """The collection's dense size is config embeddings.dimensions — never a hardcoded dim."""
+    import argparse
+    import json
+
+    from apps.worker import __main__ as worker
+    from rag_core import ingest
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient, NoopEmbedder
+    from tests.unit_filing import WordTokenizer
+
+    class HostedConfig(dict):
+        name = "hosted"
+
+    config = HostedConfig(
+        embeddings={
+            "base_url": "https://openrouter.example/api/v1",
+            "model": "openai/text-embedding-3-small",
+            "dimensions": 1536,
+            "batch_size": 64,
+            "tokenizer": None,
+            "api_key_env": None,
+            "sparse": {"model": "Qdrant/bm25", "requires_idf": True},
+        },
+        store={"url": "http://localhost:6333", "alias": "docs_active", "upsert_batch_size": 64},
+        parsing=None,
+    )
+    monkeypatch.setattr(worker, "load_config", lambda _name: config)
+    (tmp_path / "playlist.txt").write_text("UNIT_2023_10K\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "DOC_SELECTION_LIST", tmp_path / "playlist.txt")
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    client = FakeClient()
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
+    monkeypatch.setattr(worker.embeddings, "embeddings_from_config", lambda config: NoopEmbedder())
+    monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
+    monkeypatch.setattr(
+        worker.parsing, "parse_filing", lambda name, **_: _replace(unit_parsed_filing, name)
+    )
+    monkeypatch.setattr(
+        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+    )
+
+    worker.run_ingest(
+        argparse.Namespace(command="ingest", config="hosted", limit=None, prune=False)
+    )
+    configure_run_logging(None)
+
+    created = client.collections["docs_openai_text_embedding_3_small_v1"]
+    dense = created["vectors_config"][ingest.DENSE_VECTOR_NAME]
+    assert dense.size == 1536  # exactly what config asked for
+    run_record = json.loads(
+        (tmp_path / "results" / "ingest" / "last_run.json").read_text(encoding="utf-8")
+    )
+    assert run_record["collection"] == "docs_openai_text_embedding_3_small_v1"
+
+
 def test_worker_alias_switches_the_target_without_reingest(tmp_path, monkeypatch, capsys):
     import argparse
     import json
@@ -393,11 +451,13 @@ def test_worker_parse_run_logs_fetch_and_chunk_stages(tmp_path, monkeypatch, uni
         "DOC_B_2023_10K",
     ]
     assert all(record["chunks"] == 2 for record in chunks)  # the fixture's two-page yield
-    # the chunk log names the ACTIVE embedding model the tokens were budgeted against
+    # the chunk log names the tokenizer the tokens were budgeted against — the
+    # config's chunking tokenizer spec (the ACTIVE embedding model's own)
+    from apps.worker.__main__ import tokenizer_spec
     from rag_core.config import load_config
 
-    active_model = load_config("default")["embeddings"]["model"]
-    assert all(record["tokenizer"] == str(active_model) for record in chunks)
+    tokenizer = tokenizer_spec(load_config("default"))
+    assert all(record["tokenizer"] == tokenizer for record in chunks)
     assert all(record["latency_ms"] >= 0 for record in chunks)
 
 

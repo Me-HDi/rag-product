@@ -203,6 +203,12 @@ def store_client(config) -> QdrantClient:
     return QdrantClient(url=str(config["store"]["url"]), timeout=300)
 
 
+def tokenizer_spec(config) -> str:
+    """The chunker's tokenizer, from config: the named spec or the embedding model."""
+    block = config["embeddings"]
+    return str(block.get("tokenizer") or block["model"])
+
+
 def run_ingest(args: argparse.Namespace) -> int:
     """fetch → parse (cache) → chunk → embed → upsert → (full: prune + alias publish)."""
     INGEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -238,6 +244,8 @@ def run_ingest(args: argparse.Namespace) -> int:
     embedding_model = str(config["embeddings"]["model"])
     collection = ingest.collection_for_model(embedding_model)
     point_count_before = ingest.count_points(client, collection)
+    dense_client = getattr(embedder, "dense", embedder)
+    tokens_before = getattr(dense_client, "total_prompt_tokens", 0)
 
     started = time.perf_counter()
     report = ingest.ingest_playlist(
@@ -248,6 +256,7 @@ def run_ingest(args: argparse.Namespace) -> int:
         dimensions=int(config["embeddings"]["dimensions"]),
         full_list=args.limit is None,
         prune_stale=bool(args.prune),
+        chunk_tokenizer=tokenizer_spec(config),
         upsert_batch_size=int(store_block.get("upsert_batch_size") or 64),
         sparse_idf=bool((config["embeddings"].get("sparse") or {}).get("requires_idf", True)),
         parse_config=config.get("parsing"),
@@ -274,6 +283,7 @@ def run_ingest(args: argparse.Namespace) -> int:
         "alias_published": report.alias_published,
         "alias_previous": report.alias_previous,
         "points_added": point_count_after - point_count_before,
+        "prompt_tokens": getattr(dense_client, "total_prompt_tokens", 0) - tokens_before,
         "store_wall_ms": wall_ms,
     }
     write_run_record(INGEST_RESULTS_DIR / "last_run.json", record)
@@ -361,7 +371,7 @@ def run_parse(args: argparse.Namespace) -> int:
         fetch_errors=fetch_report.errors,
     )
 
-    embedding_model = config["embeddings"]["model"]
+    chunk_tokenizer = tokenizer_spec(config)
     rows: list[dict] = []
     sample_parsed: parsing.ParsedFiling | None = None
     sample_chunks: list | None = None
@@ -373,7 +383,7 @@ def run_parse(args: argparse.Namespace) -> int:
         except Exception as error:  # one flaky Filing must not kill the playlist
             log_stage("parse", 0.0, doc_name=doc_name, error=f"{type(error).__name__}: {error}")
             continue
-        chunks = chunking.build_chunks(parsed, embedding_tokenizer=str(embedding_model))
+        chunks = chunking.build_chunks(parsed, embedding_tokenizer=chunk_tokenizer)
         rows.append(filing_row(parsed, chunks))
         if sample_parsed is None or doc_name == SAMPLE_DOC_NAME:
             # the designed sample wins once its Filing parses (see SAMPLE_DOC_NAME); a
