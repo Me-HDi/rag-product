@@ -14,6 +14,9 @@ wheels/
 data/
 .scratch/financebench/*.jsonl
 
+# Run artifacts (eval CSVs get force-added when officially stored; ticket 07)
+results/
+
 # Local secrets: raw API keys for config overrides, never committed
 configs/secrets.yaml
 

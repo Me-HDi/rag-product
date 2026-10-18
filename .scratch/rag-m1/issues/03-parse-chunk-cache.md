@@ -4,7 +4,7 @@
 
 **Blocked by:** 02 (doc-selection list drives what gets parsed).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] parsing each Filing happens at most once across runs; a re-chunk run demonstrably hits the parse cache (e.g., cache-hit marker in logs)
 - [ ] chunk payload carries all six contractual fields; served page comes from Docling provenance and responds to the document's own page numbering
