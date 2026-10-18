@@ -10,10 +10,10 @@ serving:
     api_key_env: null
     temperature: 0
     retries: 3
-embeddings:
+embeddings: # served by the ADR-0001 stack: TEI/BAAI/bge-m3 dense cosine (1024 dims)
   provider: openai
   base_url: null
-  model: null
+  model: BAAI/bge-m3 # the ACTIVE embedding model; the HybridChunker tokenizes against it
   dimensions: 1024
   api_key_env: null
 retrieval:
