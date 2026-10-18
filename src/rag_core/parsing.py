@@ -337,12 +337,28 @@ def page_infos(document: DoclingDocument) -> tuple[ServedPageInfo, ...]:
 
 
 def page_text(parsed_filing: ParsedFiling, page: ServedPage) -> str:
-    """The parsed text of one served page: serialized items laid out on it, in doc order."""
+    """The parsed text of one served page: serialized items laid out on it, in doc order.
+
+    Table content is page text too: the benchmark's gold evidence passages sit
+    inside tables (financial statements), and TableFormer's cells are the parse of
+    that content — each table on the page contributes its cells (doc order), so
+    evidence matching sees the numbers.
+    """
     texts = []
     for item in parsed_filing.document.texts:
         item_pages = {served_page(prov.page_no) for prov in item.prov}
         if page in item_pages and getattr(item, "text", None):
             texts.append(item.text)
+    for table in parsed_filing.document.tables:
+        table_pages = {served_page(prov.page_no) for prov in table.prov}
+        if page in table_pages:
+            texts.append(
+                "\n".join(
+                    cell.text
+                    for cell in table.data.table_cells
+                    if getattr(cell, "text", None)
+                )
+            )
     return "\n".join(texts)
 
 

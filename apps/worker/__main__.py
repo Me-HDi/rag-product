@@ -1,4 +1,4 @@
-"""`python -m apps.worker` — corpus management: select, parse, ingest and alias control.
+"""`python -m apps.worker` — corpus management: select, parse, ingest, alias and digest.
 
 `select` fetches the two FinanceBench question-data JSONLs into git-ignored `data/`
 (only missing files), derives the greedy 20-Filing doc-selection list, and writes the
@@ -7,8 +7,11 @@ count. `parse` is the ingest prerequisite (ticket 03) over that playlist: fetch 
 listed Filing PDF (idempotent, missing-only), parse it through the parse cache (parse
 at most once across runs — cache hits show as `cached: true` in the parse stage logs),
 chunk it with the HybridChunker tokenized against the ACTIVE embedding model, and
-write the demo artifacts under `results/parse-chunk/`. `ingest`/`alias` (stubs for
-now) are filled by the store/ingest ticket.
+write the demo artifacts under `results/parse-chunk/`. `digest` is the ticket-05
+gold-page-offset probe: a deterministic sample of 10 Questions printed gold-evidence
+beside the parsed text of the candidate served pages, carrying the explicit offset
+verdict — page metrics stay gated until a human confirms it. `ingest`/`alias`
+(stubs for now) are filled by the store/ingest ticket.
 """
 
 from __future__ import annotations
@@ -16,11 +19,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from rag_core import chunking, data, parsing, selection
+from rag_core import chunking, data, page_offset, parsing, selection
 from rag_core.config import load_config
 from rag_core.logging_setup import configure_run_logging, log_stage
 
@@ -70,6 +74,31 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("--config", default=None, help="Named config layered over the base config.")
     alias = sub.add_parser("alias", help="Switch the docs_active alias without re-ingesting.")
     alias.add_argument("--config", default=None, help="Named config layered over the base config.")
+    digest = sub.add_parser(
+        "digest",
+        help="Gold-page-offset probe: gold evidence beside parsed pages for 10 Questions.",
+        description="The page-metric gating probe (ticket 05): a deterministic sample of "
+        "10 Questions (cached pool sorted by financebench_id, strided evenly, guaranteed "
+        "to include a gold-page-0 Question) printed with the gold evidence passage "
+        "directly beside the parsed text of the candidate served pages N=gold+offset and "
+        "N+1, plus the normalized-match verdict per Question and overall. Artifacts: "
+        "results/page-offset/digest.md (committed) + stage logs. NO offset is ever "
+        "auto-switched here — the verdict is for a human to confirm.",
+    )
+    digest.add_argument(
+        "--config", default="default", help="Named config layered over the base config."
+    )
+    digest.add_argument(
+        "--sample-size",
+        type=int,
+        default=10,
+        help="How many Questions the digest samples (default 10, per the ticket).",
+    )
+    digest.add_argument(
+        "--results-dir",
+        default="results/page-offset",
+        help="Where digest.md and the stage logs land.",
+    )
     return parser
 
 
@@ -240,12 +269,190 @@ def write_sample_chunk(
     )
 
 
+def run_digest(args: argparse.Namespace) -> int:
+    """The gold-page-offset probe (ticket 05): sample → parse (cache) → verdicts.
+
+    Pure probe logic lives in `rag_core.page_offset` (mapping, sample rule,
+    matching, block rendering); this wiring loads the eval set, resolves the
+    cached pool, pulls each needed Filing through the parse cache (cache hits =>
+    `cached: true` in the `parse` stage logs — the probe validates cache +
+    provenance per the spec), renders `results/page-offset/digest.md`, stage-logs
+    per-Question `digest` records, and prints the compact verdict table. The
+    config's `gold_page_offset` is READ here, never written back: a contradictory
+    verdict is reported for human confirmation, not auto-fixed.
+    """
+    results_dir = Path(args.results_dir)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    # the verdict line carries non-ASCII marks (✓): a cp1252 Windows console must not
+    # crash the probe over its own code page
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    configure_run_logging(results_dir / "stage_logs.jsonl")
+    config = load_config(args.config)
+    offset = int(config["gold_page_offset"])
+
+    questions = json.loads(
+        selection.EVAL_SET_PATH.read_text(encoding="utf-8")
+    )
+    cached = page_offset.cached_doc_names_for(
+        {str(question["doc_name"]) for question in questions},
+        cache_dir=parsing.PARSE_CACHE_DIR,
+    )
+    pool = [question for question in questions if str(question["doc_name"]) in cached]
+    sample = page_offset.sample_digest_questions(
+        questions, cached, sample_size=args.sample_size
+    )
+    page_zero_ids = [
+        str(question["financebench_id"])
+        for question in sample
+        if page_offset.has_gold_page_zero(question)
+    ]
+
+    parsed_by_doc: dict[str, parsing.ParsedFiling] = {}
+    for doc_name in sorted({str(question["doc_name"]) for question in sample}):
+        parsed_by_doc[doc_name] = parsing.parse_filing(
+            doc_name, parsing_config=config.get("parsing")
+        )
+
+    started = time.perf_counter()
+    blocks: list[str] = []
+    matches_by_question: dict[str, list[dict]] = {}
+    for question in sample:
+        parsed = parsed_by_doc[str(question["doc_name"])]
+        page_texts = {
+            page: parsing.page_text(parsed, page)
+            for page in range(1, parsed.page_count + 1)
+        }
+        verdicts = page_offset.question_matches(question, offset=offset, page_texts=page_texts)
+        matches_by_question[str(question["financebench_id"])] = verdicts
+        blocks.append(
+            page_offset.render_question_block(
+                question, offset=offset, parsed_by_doc=parsed_by_doc, verdicts=verdicts
+            )
+        )
+        log_stage(
+            "digest",
+            (time.perf_counter() - started) * 1000,
+            financebench_id=question["financebench_id"],
+            doc_name=question["doc_name"],
+            gold_pages=[verdict["gold_page"] for verdict in verdicts],
+            mapped_served_pages=[verdict["served_page"] for verdict in verdicts],
+            match=[verdict["match"] for verdict in verdicts],
+            cached=parsed.cached,
+        )
+
+    verdict = page_offset.overall_verdict(matches_by_question)
+    digest_path = results_dir / "digest.md"
+    write_digest_md(
+        digest_path,
+        config_name=config.name,
+        offset=offset,
+        pool_size=len(pool),
+        sample_size=args.sample_size,
+        page_zero_ids=page_zero_ids,
+        questions=sample,
+        blocks=blocks,
+        matches_by_question=matches_by_question,
+        verdict=verdict,
+    )
+    log_stage(
+        "digest_verdict",
+        (time.perf_counter() - started) * 1000,
+        config=config.name,
+        offset=offset,
+        pool_size=len(pool),
+        cached_filings=len(cached),
+        sample=len(sample),
+        page_zero_question_ids=page_zero_ids,
+        verdict=verdict,
+        contradicted=[
+            question_id
+            for question_id, verdicts in sorted(matches_by_question.items())
+            if any(v["match"] != "N" for v in verdicts)
+        ],
+    )
+    print_digest_summary(sample, matches_by_question, verdict, results_dir)
+    return 0
+
+
+def write_digest_md(
+    path: Path,
+    *,
+    config_name: str,
+    offset: int,
+    pool_size: int,
+    sample_size: int,
+    page_zero_ids: list[str],
+    questions: Sequence,
+    blocks: Sequence[str],
+    matches_by_question: dict[str, list[dict]],
+    verdict: str,
+) -> None:
+    header = [
+        "# Gold-page-offset digest",
+        "",
+        f"- config: `{config_name}` — `gold_page_offset = {offset}` under probe",
+        f"- pool: {pool_size} Questions whose Filing has a parse-cache entry "
+        "(from data/eval_set.json); sample: first strides of the pool sorted by "
+        f"financebench_id, {sample_size} Questions (golden stride indices are unit-tested)",
+        "- sample rules: cached pool sorted by financebench_id, strided evenly; at least "
+        "one gold-page-0 Question guaranteed (the first sorted page-0 Question backfills "
+        "the last stride pick when the stride missed it)",
+        "- matching: normalized (casefold + whitespace collapse) evidence_text containment "
+        "first, evidence_text_full_page as the fallback; failing both, per-line coverage "
+        f"of the evidence over the page at >= {page_offset.LINE_COVERAGE_THRESHOLD:.0%} decides "
+        "(cover pages and TableFormer cells serialize in a different order than the "
+        "benchmark's rendering — direct containment alone would report false misses); "
+        "candidates are the mapped served pages N and N+1",
+        "- gold-page-0 Questions in the sample: "
+        + (", ".join(page_zero_ids) if page_zero_ids else "NONE — pool has none to sample"),
+        "",
+        "The verdict below is for HUMAN confirmation: page metrics stay gated until it "
+        "is confirmed, and no config value is changed by this probe.",
+        "",
+    ]
+    table = ["| Question | Filing | gold pgs (0-indexed) | mapped served | verdict |",
+             "|---|---|---|---|---|"]
+    for question_id, verdicts in matches_by_question.items():
+        question = next(q for q in questions if str(q["financebench_id"]) == question_id)
+        table.append(
+            f"| {question_id} | {question['doc_name']} | "
+            + ", ".join(str(v["gold_page"]) for v in verdicts) + " | "
+            + "; ".join(
+                f"gold pg {v['gold_page']}: N={v['served_page']}/N+1={v['served_page'] + 1}"
+                for v in verdicts
+            ) + " | "
+            + ", ".join(f"gold pg {v['gold_page']}: {v['match']}" for v in verdicts) + " |"
+        )
+    payload = "\n".join(
+        header + blocks + ["", "## Verdicts", ""] + table + ["", f"**Overall: {verdict}**", ""]
+    )
+    path.write_text(payload, encoding="utf-8")
+
+
+def print_digest_summary(
+    questions: Sequence,
+    matches_by_question: dict[str, list[dict]],
+    verdict: str,
+    results_dir: Path,
+) -> None:
+    """The compact terminal summary: Question × verdict table + the overall verdict."""
+    print(f"gold_page_offset digest — {len(questions)} Questions — {results_dir / 'digest.md'}")
+    for question_id, verdicts in matches_by_question.items():
+        question = next(q for q in questions if str(q["financebench_id"]) == question_id)
+        cells = ", ".join(f"gold pg {v['gold_page']}: {v['match']}" for v in verdicts)
+        print(f"  {question_id:<24} {question['doc_name']:<32} {cells}")
+    print(f"OVERALL: {verdict}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "select":
         return run_select(args)
     if args.command == "parse":
         return run_parse(args)
+    if args.command == "digest":
+        return run_digest(args)
     print(f"apps.worker {args.command}: not implemented yet — wired by a later ticket")
     return 0
 
