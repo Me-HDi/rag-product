@@ -10,10 +10,10 @@ serving:
     api_key_env: null
     temperature: 0
     retries: 3
-embeddings:
+embeddings: # served by the ADR-0001 stack: TEI/BAAI/bge-m3 dense cosine (1024 dims)
   provider: openai
   base_url: null
-  model: null
+  model: BAAI/bge-m3 # the ACTIVE embedding model; the HybridChunker tokenizes against it
   dimensions: 1024
   api_key_env: null
 retrieval:
@@ -22,6 +22,11 @@ retrieval:
   rrf_k: 60
 reranker:
   enabled: false
+parsing: # local Docling pipeline options — non-provider knobs live in config too (ADR-0001)
+  ocr: false # born-digital SEC filings: the embedded text layer is exact; OCR adds hours, not text
+  table_mode: accurate # TableFormer mode: tables carry the benchmark's gold numbers
+  num_threads: 12 # logical cores (os.cpu_count()) on the authoring box; parse is CPU-bound and
+    # takes them all — mirrors the ParsingKnobs default (os.cpu_count()); overlay per machine
 eval:
   judge_llm:
     provider: openai

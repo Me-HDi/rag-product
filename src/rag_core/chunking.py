@@ -1,1 +1,180 @@
-"""Place-holder: the module name is the contract; content arrives with its owning ticket."""
+"""Chunk building for Filings and the point identity that makes ingestion idempotent.
+
+Identity composition (all uuid5 under namespaces frozen once, stable across processes
+and runs):
+
+- `doc_id`: uuid5 of the doc_name under the namespace frozen below. A uuid4 was drawn
+  once out of band into `DOC_ID_NAMESPACE` and is never regenerated; it exists only so
+  uuid5(name) has a namespace — it is not a secret and carries no semantics.
+- `chunk_hash`: content identity (sha256 hex) over doc_name + section_path + chunk text;
+  the same chunk forever means the same hash, wherever and whenever it was (re)built.
+- `point_id`: uuid5 under the doc_id itself (namespace = doc_id's UUID value) over the
+  chunk_hash, so a store key for (filing, chunk) is derivable without any store.
+
+Chunk text must be assembled exclusively by `assemble_chunk_text` — the single
+enrichment point (future contextual headers plug in there; none are prepended yet).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+
+from docling.chunking import HybridChunker
+from docling_core.transforms.chunker.hierarchical_chunker import DocChunk
+from docling_core.transforms.chunker.tokenizer.base import BaseTokenizer
+from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+from huggingface_hub import constants as hub_constants
+
+from rag_core.interfaces import Chunk
+from rag_core.logging_setup import log_stage
+from rag_core.parsing import ParsedFiling, served_page
+
+# Frozen-once namespace for uuid5 identities derived from doc_names (documented above).
+DOC_ID_NAMESPACE = uuid.UUID("7567881f-c688-4298-ac68-6e2729bd4217")
+
+# Docling's default token budget per chunk (its default tokenizer runs the same 512).
+# The ACTIVE embedding model supplies the tokenizer; its own context is a retrieval
+# granularity concern, not a chunking one.
+CHUNK_MAX_TOKENS = 512
+
+_SEPARATOR = "\x1f"  # unit separator: joins identity fields into one hashable seed
+
+
+def doc_id(doc_name: str) -> str:
+    """The deterministic document id of a Filing: uuid5 of its doc_name."""
+    return str(uuid.uuid5(DOC_ID_NAMESPACE, doc_name))
+
+
+def chunk_hash(doc_name: str, section_path: Sequence[str], text: str) -> str:
+    """The content identity of a chunk: sha256 over doc_name, section path, and text.
+
+    Identity fields join with a unit separator so field boundaries can never be
+    forged by the chunk text itself.
+    """
+    seed = _SEPARATOR.join((doc_name, *section_path, text))
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
+def point_id(doc_id: str, chunk_hash: str) -> str:
+    """The store point id for a chunk: uuid5 over doc_id (as namespace) and chunk_hash.
+
+    Deterministic, so re-ingesting a re-chunked Filing produces the same point ids on
+    day one and on day N — idempotency provable before any store exists.
+    """
+    return str(uuid.uuid5(uuid.UUID(doc_id), chunk_hash))
+
+
+def assemble_chunk_text(
+    text: str,
+    *,
+    doc_name: str = "",
+    section_path: Sequence[str] = (),
+) -> str:
+    """THE single enrichment point: every chunk text that enters a payload is built here.
+
+    Milestone-1 baseline text is the Docling-serialized chunk text verbatim — the
+    contextual-header feature is explicitly not built yet (spec Out of Scope) and will
+    prepend right here, over these same three identity inputs, changing nothing else.
+    `build_chunks` is the package's only caller (structurally guarded by a test).
+    """
+    return text
+
+
+def resolve_embedding_tokenizer(embedding_tokenizer: str | BaseTokenizer) -> BaseTokenizer:
+    """The chunker's tokenizer: the ACTIVE embedding model's (bge-m3 by config name),
+    or a tokenizer object already prepared (offline tests pass stand-ins).
+
+    A first resolution downloads the tokenizer into the local HF cache (expected and
+    allowed to take a while); afterwards it resolves from that cache.
+    """
+    if isinstance(embedding_tokenizer, BaseTokenizer):
+        return embedding_tokenizer
+    return HuggingFaceTokenizer.from_pretrained(embedding_tokenizer, max_tokens=CHUNK_MAX_TOKENS)
+
+
+def hf_hub_cache_dir() -> Path | None:
+    """The local HF hub cache directory, or None when no cache is configured."""
+    return getattr(hub_constants, "default_cache_path", None)
+
+
+def hf_tokenizer_cached(model_name: str) -> bool:
+    """Whether the model's tokenizer snapshot is already present in the local HF cache.
+
+    The offline gate for chunking tests: when the cache lacks the model, a resolution
+    would hit the network, so the smoketest skips instead (the acceptance demo warms
+    the cache; a bare CI clone stays network-free).
+    """
+    hub_dir = hf_hub_cache_dir()
+    if hub_dir is None:
+        return False
+    snapshot_root = Path(hub_dir) / f"models--{model_name.replace('/', '--')}" / "snapshots"
+    if not snapshot_root.is_dir():
+        return False
+    return any(
+        snapshot.is_dir() and any(snapshot.iterdir()) for snapshot in snapshot_root.iterdir()
+    )
+
+
+def build_chunks(
+    parsed_filing: ParsedFiling,
+    *,
+    embedding_tokenizer: str | BaseTokenizer,
+) -> list[Chunk]:
+    """Chunk a parsed Filing with Docling's HybridChunker into full-payload Chunks.
+
+    Every chunk carries the six contractual fields: doc_id (uuid5 of the doc_name),
+    doc_name, served page (1-indexed, from Docling provenance through `served_page`),
+    section_path (the Docling headings path of the chunk, list[str]), chunk_hash
+    (content identity over doc_name + section_path + text), and text (built only by
+    `assemble_chunk_text`). The token budget of the chunker is CHUNK_MAX_TOKENS.
+    """
+    started = time.perf_counter()
+    doc_id_value = doc_id(parsed_filing.doc_name)
+    chunker = HybridChunker(tokenizer=resolve_embedding_tokenizer(embedding_tokenizer))
+
+    chunks: list[Chunk] = []
+    for docling_chunk in chunker.chunk(parsed_filing.document):
+        assert isinstance(docling_chunk, DocChunk)
+        section_path: list[str] = list(docling_chunk.meta.headings or [])
+        pages = sorted(
+            {
+                served_page(provenance.page_no)
+                for item in docling_chunk.meta.doc_items
+                for provenance in item.prov
+            }
+        )
+        text = assemble_chunk_text(
+            docling_chunk.text,
+            doc_name=parsed_filing.doc_name,
+            section_path=section_path,
+        )
+        chunks.append(
+            Chunk(
+                doc_id=doc_id_value,
+                doc_name=parsed_filing.doc_name,
+                page=pages[0],  # the earliest served page the chunk's provenance reaches
+                section_path=section_path,
+                chunk_hash=chunk_hash(parsed_filing.doc_name, section_path, text),
+                text=text,
+            )
+        )
+
+    log_stage(
+        "chunk",
+        (time.perf_counter() - started) * 1000,
+        doc_name=parsed_filing.doc_name,
+        chunks=len(chunks),
+        tokenizer=get_tokenizer_name(embedding_tokenizer),
+    )
+    return chunks
+
+
+def get_tokenizer_name(embedding_tokenizer: str | BaseTokenizer) -> str:
+    """A loggable name for whatever tokenizer resolved the ACTIVE embedding model."""
+    if isinstance(embedding_tokenizer, BaseTokenizer):
+        return type(embedding_tokenizer).__name__
+    return embedding_tokenizer

@@ -16,12 +16,18 @@ SparseVector = tuple[Sequence[int], Sequence[float]]  # (indices, values)
 
 @dataclass(frozen=True, slots=True)
 class Chunk:
-    """Unit of retrieval: doc_id, doc_name, served page, section_path, chunk_hash, text."""
+    """Unit of retrieval: the six-field ticket payload.
+
+    doc_id (uuid5 of the doc_name), doc_name, served page (1-indexed, from Docling
+    provenance), section_path (the Docling headings path, list[str]), chunk_hash
+    (content identity), text. Retrieval may attach a score; it stays optional and is
+    not part of the contract.
+    """
 
     doc_id: str
     doc_name: str
     page: int  # served page (1-indexed), from parse provenance
-    section_path: str
+    section_path: list[str]
     chunk_hash: str
     text: str
     score: float | None = None  # retrieval may attach a score; ordering is positional

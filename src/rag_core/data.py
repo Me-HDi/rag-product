@@ -51,13 +51,20 @@ def fetch_missing(data_dir: Path = DATA_DIR, *, fetch: Fetch | None = None) -> l
     return fetched
 
 
-def http_fetch(target: Path, url: str) -> None:
-    """Download `url` to `target` through a `.part` scratch file, then rename into place."""
+def http_fetch(
+    target: Path, url: str, *, headers: Mapping[str, str] | None = None, timeout: float = 300.0
+) -> None:
+    """Download `url` to `target` through a `.part` scratch file, then rename into place.
+
+    `headers` extends the seam for fetchers that need request decoration (the PDF
+    fetcher toggles User-Agent on 403); the default benchmark fetch is unchanged.
+    A socket-level timeout raises URLError — the stubborn PDF fetcher retries those.
+    """
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     scratch = target.with_suffix(target.suffix + ".part")
-    request = urllib.request.Request(url, headers={"User-Agent": "rag-product-fetcher/0.1"})
-    with urllib.request.urlopen(request) as response, scratch.open("wb") as sink:
+    request = urllib.request.Request(url, headers=dict(headers or {}))
+    with urllib.request.urlopen(request, timeout=timeout) as response, scratch.open("wb") as sink:
         shutil.copyfileobj(response, sink)
     scratch.replace(target)
 

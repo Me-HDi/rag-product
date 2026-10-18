@@ -1,0 +1,250 @@
+{
+  "tuned_settings": {
+    "ocr": false,
+    "table_mode": "accurate",
+    "num_threads": 12,
+    "docling_version": "2.140.0"
+  },
+  "cache_contents": [
+    "AMCOR_2023_10K",
+    "AMD_2022_10K",
+    "AMERICANEXPRESS_2022_10K",
+    "BOEING_2022_10K",
+    "MGMRESORTS_2022Q4_EARNINGS",
+    "PEPSICO_2022_10K",
+    "PFIZER_2021_10K",
+    "Pfizer_2023Q2_10Q",
+    "ULTABEAUTY_2023Q4_EARNINGS",
+    "VERIZON_2022_10K"
+  ],
+  "fresh_tuned_parse_run_10_filing": {
+    "wall_seconds": 5993.0,
+    "per_filing": [
+      {
+        "doc_name": "BOEING_2022_10K",
+        "pages": 190,
+        "parse_ms": 676279.7,
+        "s_per_page": 3.559,
+        "chunks": 554
+      },
+      {
+        "doc_name": "AMERICANEXPRESS_2022_10K",
+        "pages": 260,
+        "parse_ms": 963129.3,
+        "s_per_page": 3.704,
+        "chunks": 799
+      },
+      {
+        "doc_name": "AMD_2022_10K",
+        "pages": 121,
+        "parse_ms": 344816.7,
+        "s_per_page": 2.85,
+        "chunks": 404
+      },
+      {
+        "doc_name": "PEPSICO_2022_10K",
+        "pages": 503,
+        "parse_ms": 1231656.0,
+        "s_per_page": 2.449,
+        "chunks": 1115
+      },
+      {
+        "doc_name": "ULTABEAUTY_2023Q4_EARNINGS",
+        "pages": 9,
+        "parse_ms": 61520.8,
+        "s_per_page": 6.836,
+        "chunks": 35
+      },
+      {
+        "doc_name": "AMCOR_2023_10K",
+        "pages": 156,
+        "parse_ms": 564072.1,
+        "s_per_page": 3.616,
+        "chunks": 477
+      },
+      {
+        "doc_name": "VERIZON_2022_10K",
+        "pages": 124,
+        "parse_ms": 582025.7,
+        "s_per_page": 4.694,
+        "chunks": 514
+      },
+      {
+        "doc_name": "Pfizer_2023Q2_10Q",
+        "pages": 72,
+        "parse_ms": 530037.6,
+        "s_per_page": 7.362,
+        "chunks": 387
+      },
+      {
+        "doc_name": "PFIZER_2021_10K",
+        "pages": 143,
+        "parse_ms": 821778.3,
+        "s_per_page": 5.747,
+        "chunks": 783
+      },
+      {
+        "doc_name": "MGMRESORTS_2022Q4_EARNINGS",
+        "pages": 15,
+        "parse_ms": 89438.7,
+        "s_per_page": 5.963,
+        "chunks": 63
+      }
+    ],
+    "pages_parsed": 1593,
+    "total_chunks": 5131,
+    "chunks_min_median_max": [
+      35,
+      495.5,
+      1115
+    ]
+  },
+  "boeing_instance_re_parse_counts_today": {
+    "fresh_parses": 1,
+    "cache_hits": 4
+  },
+  "untuned_pre_tuning_reference": {
+    "BOEING_2022_10K": {
+      "pages": 190,
+      "parse_ms": 698777.2,
+      "s_per_page": 3.678
+    },
+    "AMERICANEXPRESS_2022_10K": {
+      "pages": 260,
+      "parse_ms": 915222.5,
+      "s_per_page": 3.52
+    },
+    "AMD_2022_10K": {
+      "pages": 121,
+      "parse_ms": 304284.5,
+      "s_per_page": 2.515
+    },
+    "PEPSICO_2022_10K": {
+      "pages": 503,
+      "parse_ms": 988173.7,
+      "s_per_page": 1.965
+    },
+    "ULTABEAUTY_2023Q4_EARNINGS": {
+      "pages": 9,
+      "parse_ms": 44308.5,
+      "s_per_page": 4.923
+    },
+    "AMCOR_2023_10K": {
+      "pages": 156,
+      "parse_ms": 428443.4,
+      "s_per_page": 2.746
+    },
+    "VERIZON_2022_10K": {
+      "pages": 124,
+      "parse_ms": 490816.5,
+      "s_per_page": 3.958
+    },
+    "Pfizer_2023Q2_10Q": {
+      "pages": 72,
+      "parse_ms": 437335.5,
+      "s_per_page": 6.074
+    }
+  },
+  "boeing_comparison": {
+    "untuned_reference_s_per_page": 3.678,
+    "tuned_fresh_s_per_page": 3.559
+  },
+  "cache_hit_passes_full_10_filing": {
+    "run_c": {
+      "wall_seconds": 121.3,
+      "all_cached": true,
+      "parse_ms": {
+        "BOEING_2022_10K": 537.8,
+        "AMERICANEXPRESS_2022_10K": 517.0,
+        "AMD_2022_10K": 230.2,
+        "PEPSICO_2022_10K": 797.5,
+        "ULTABEAUTY_2023Q4_EARNINGS": 20.9,
+        "AMCOR_2023_10K": 291.8,
+        "VERIZON_2022_10K": 420.1,
+        "Pfizer_2023Q2_10Q": 255.9,
+        "PFIZER_2021_10K": 493.6,
+        "MGMRESORTS_2022Q4_EARNINGS": 36.4
+      }
+    },
+    "run_d": {
+      "wall_seconds": 119.6,
+      "all_cached": true,
+      "parse_ms": {
+        "BOEING_2022_10K": 465.8,
+        "AMERICANEXPRESS_2022_10K": 473.6,
+        "AMD_2022_10K": 206.5,
+        "PEPSICO_2022_10K": 719.5,
+        "ULTABEAUTY_2023Q4_EARNINGS": 20.8,
+        "AMCOR_2023_10K": 318.4,
+        "VERIZON_2022_10K": 333.3,
+        "Pfizer_2023Q2_10Q": 213.7,
+        "PFIZER_2021_10K": 445.5,
+        "MGMRESORTS_2022Q4_EARNINGS": 38.3
+      }
+    },
+    "chunk_counts_stable_across_passes": {
+      "BOEING_2022_10K": 554,
+      "AMERICANEXPRESS_2022_10K": 799,
+      "AMD_2022_10K": 404,
+      "PEPSICO_2022_10K": 1115,
+      "ULTABEAUTY_2023Q4_EARNINGS": 35,
+      "AMCOR_2023_10K": 477,
+      "VERIZON_2022_10K": 514,
+      "Pfizer_2023Q2_10Q": 387,
+      "PFIZER_2021_10K": 783,
+      "MGMRESORTS_2022Q4_EARNINGS": 63
+    }
+  },
+  "caption_and_page_coverage": {
+    "BOEING_2022_10K": {
+      "pages_covered_ratio": 0.995,
+      "tables": 116,
+      "tables_with_captions": 0
+    },
+    "AMERICANEXPRESS_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 112,
+      "tables_with_captions": 0
+    },
+    "AMD_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 65,
+      "tables_with_captions": 0
+    },
+    "PEPSICO_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 115,
+      "tables_with_captions": 0
+    },
+    "ULTABEAUTY_2023Q4_EARNINGS": {
+      "pages_covered_ratio": 1.0,
+      "tables": 10,
+      "tables_with_captions": 0
+    },
+    "AMCOR_2023_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 109,
+      "tables_with_captions": 0
+    },
+    "VERIZON_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 115,
+      "tables_with_captions": 0
+    },
+    "Pfizer_2023Q2_10Q": {
+      "pages_covered_ratio": 0.986,
+      "tables": 59,
+      "tables_with_captions": 0
+    },
+    "PFIZER_2021_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 114,
+      "tables_with_captions": 0
+    },
+    "MGMRESORTS_2022Q4_EARNINGS": {
+      "pages_covered_ratio": 1.0,
+      "tables": 15,
+      "tables_with_captions": 0
+    }
+  }
+}
