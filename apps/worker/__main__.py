@@ -118,7 +118,7 @@ def run_parse(args: argparse.Namespace) -> int:
     log_stage(
         "fetch",
         (time.perf_counter() - started) * 1000,
-        config=config_name,
+        config=args.config,
         filings=len(playlist),
         fetched=fetch_report.fetched,
         already_present=fetch_report.already_present,
@@ -138,13 +138,22 @@ def run_parse(args: argparse.Namespace) -> int:
             continue
         chunks = chunking.build_chunks(parsed, embedding_tokenizer=str(embedding_model))
         rows.append(filing_row(parsed, chunks))
-        if sample_parsed is None:
+        if sample_parsed is None or doc_name == SAMPLE_DOC_NAME:
+            # the designed sample wins once its Filing parses (see SAMPLE_DOC_NAME); a
+            # failing sample Filing leaves the first success in place
             sample_parsed, sample_chunks = parsed, chunks
 
     write_chunk_report(RESULTS_DIR / "chunk_report.csv", rows)
     if sample_parsed is not None and sample_chunks is not None:
+        # identity straight from the PDF file and the installed docling — valid on cache
+        # hits too, where the ParsedFiling carries None for both fields
+        sample_pdf = parsing.pdf_path(sample_parsed.doc_name)
         write_sample_chunk(
-            RESULTS_DIR / f"sample_{sample_parsed.doc_name}.json", sample_parsed, sample_chunks
+            RESULTS_DIR / f"sample_{sample_parsed.doc_name}.json",
+            sample_parsed,
+            sample_chunks,
+            pdf_sha256=parsing.file_sha256(sample_pdf),
+            docling_version=parsing.docling_version(),
         )
 
     total_chunks = sum(row["chunk_count"] for row in rows)
