@@ -245,7 +245,9 @@ def test_cache_key_pins_filing_identity_doc_name_pdf_sha_and_docling(tmp_path, s
     pdf = seed_pdf(tmp_path, "AMD_2022_10K", b"%PDF-1.4 alpha version")
     parse = fake_parse(DoclingDocument(name="amdk"))
 
-    parsing.parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=tmp_path / "cache", parse=parse)
+    parsing.parse_filing(
+        "AMD_2022_10K", data_dir=tmp_path, cache_dir=tmp_path / "cache", parse=parse
+    )
 
     records = [json.loads(line) for line in staged.getvalue().splitlines()]
     key = records[0]["key"]
