@@ -5,11 +5,21 @@
     "num_threads": 12,
     "docling_version": "2.140.0"
   },
-  "scope": "3 Filings (user-scoped). The 10-Filing tuned run completed before the scope cut; its tuned cache entries stay in service and satisfy the scoped runs.",
-  "tuned_fresh_parses_from_the_10_filing_run": {
+  "cache_contents": [
+    "AMCOR_2023_10K",
+    "AMD_2022_10K",
+    "AMERICANEXPRESS_2022_10K",
+    "BOEING_2022_10K",
+    "MGMRESORTS_2022Q4_EARNINGS",
+    "PEPSICO_2022_10K",
+    "PFIZER_2021_10K",
+    "Pfizer_2023Q2_10Q",
+    "ULTABEAUTY_2023Q4_EARNINGS",
+    "VERIZON_2022_10K"
+  ],
+  "fresh_tuned_parse_run_10_filing": {
     "wall_seconds": 5993.0,
-    "cached": false,
-    "recorded_per_filing": [
+    "per_filing": [
       {
         "doc_name": "BOEING_2022_10K",
         "pages": 190,
@@ -85,36 +95,13 @@
     "total_chunks": 5131,
     "chunks_min_median_max": [
       35,
-      514,
+      495.5,
       1115
     ]
   },
-  "scoped_3_filing_runs": {
-    "run_a": {
-      "wall_seconds": 46.5,
-      "filings": 3,
-      "all_cached": true,
-      "parse_ms": {
-        "BOEING_2022_10K": 514.4,
-        "AMERICANEXPRESS_2022_10K": 464.3,
-        "AMD_2022_10K": 199.6
-      }
-    },
-    "run_b": {
-      "wall_seconds": 39.5,
-      "filings": 3,
-      "all_cached": true,
-      "parse_ms": {
-        "BOEING_2022_10K": 454.4,
-        "AMERICANEXPRESS_2022_10K": 438.2,
-        "AMD_2022_10K": 205.4
-      }
-    },
-    "chunk_counts_stable_across_runs": {
-      "BOEING_2022_10K": 554,
-      "AMERICANEXPRESS_2022_10K": 799,
-      "AMD_2022_10K": 404
-    }
+  "boeing_instance_re_parse_counts_today": {
+    "fresh_parses": 1,
+    "cache_hits": 4
   },
   "untuned_pre_tuning_reference": {
     "BOEING_2022_10K": {
@@ -161,5 +148,103 @@
   "boeing_comparison": {
     "untuned_reference_s_per_page": 3.678,
     "tuned_fresh_s_per_page": 3.559
+  },
+  "cache_hit_passes_full_10_filing": {
+    "run_c": {
+      "wall_seconds": 121.3,
+      "all_cached": true,
+      "parse_ms": {
+        "BOEING_2022_10K": 537.8,
+        "AMERICANEXPRESS_2022_10K": 517.0,
+        "AMD_2022_10K": 230.2,
+        "PEPSICO_2022_10K": 797.5,
+        "ULTABEAUTY_2023Q4_EARNINGS": 20.9,
+        "AMCOR_2023_10K": 291.8,
+        "VERIZON_2022_10K": 420.1,
+        "Pfizer_2023Q2_10Q": 255.9,
+        "PFIZER_2021_10K": 493.6,
+        "MGMRESORTS_2022Q4_EARNINGS": 36.4
+      }
+    },
+    "run_d": {
+      "wall_seconds": 119.6,
+      "all_cached": true,
+      "parse_ms": {
+        "BOEING_2022_10K": 465.8,
+        "AMERICANEXPRESS_2022_10K": 473.6,
+        "AMD_2022_10K": 206.5,
+        "PEPSICO_2022_10K": 719.5,
+        "ULTABEAUTY_2023Q4_EARNINGS": 20.8,
+        "AMCOR_2023_10K": 318.4,
+        "VERIZON_2022_10K": 333.3,
+        "Pfizer_2023Q2_10Q": 213.7,
+        "PFIZER_2021_10K": 445.5,
+        "MGMRESORTS_2022Q4_EARNINGS": 38.3
+      }
+    },
+    "chunk_counts_stable_across_passes": {
+      "BOEING_2022_10K": 554,
+      "AMERICANEXPRESS_2022_10K": 799,
+      "AMD_2022_10K": 404,
+      "PEPSICO_2022_10K": 1115,
+      "ULTABEAUTY_2023Q4_EARNINGS": 35,
+      "AMCOR_2023_10K": 477,
+      "VERIZON_2022_10K": 514,
+      "Pfizer_2023Q2_10Q": 387,
+      "PFIZER_2021_10K": 783,
+      "MGMRESORTS_2022Q4_EARNINGS": 63
+    }
+  },
+  "caption_and_page_coverage": {
+    "BOEING_2022_10K": {
+      "pages_covered_ratio": 0.995,
+      "tables": 116,
+      "tables_with_captions": 0
+    },
+    "AMERICANEXPRESS_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 112,
+      "tables_with_captions": 0
+    },
+    "AMD_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 65,
+      "tables_with_captions": 0
+    },
+    "PEPSICO_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 115,
+      "tables_with_captions": 0
+    },
+    "ULTABEAUTY_2023Q4_EARNINGS": {
+      "pages_covered_ratio": 1.0,
+      "tables": 10,
+      "tables_with_captions": 0
+    },
+    "AMCOR_2023_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 109,
+      "tables_with_captions": 0
+    },
+    "VERIZON_2022_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 115,
+      "tables_with_captions": 0
+    },
+    "Pfizer_2023Q2_10Q": {
+      "pages_covered_ratio": 0.986,
+      "tables": 59,
+      "tables_with_captions": 0
+    },
+    "PFIZER_2021_10K": {
+      "pages_covered_ratio": 1.0,
+      "tables": 114,
+      "tables_with_captions": 0
+    },
+    "MGMRESORTS_2022Q4_EARNINGS": {
+      "pages_covered_ratio": 1.0,
+      "tables": 15,
+      "tables_with_captions": 0
+    }
   }
 }
