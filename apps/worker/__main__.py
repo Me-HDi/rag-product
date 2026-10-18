@@ -27,11 +27,11 @@ from rag_core.logging_setup import configure_run_logging, log_stage
 DOC_SELECTION_LIST = selection.DOC_SELECTION_LIST  # configs/docs_20.txt: the playlist
 RESULTS_DIR = Path("results/parse-chunk")  # run artifacts, results-dir convention
 
-# The sample dump's Filing: deterministic by choice. 3M_2023Q2_10Q is picked because a
-# benchmark question's gold page is 0 against it — the tightest by-eye check of the
-# served-page semantic (gold page 0 must sit beside served page 1) once ticket 05's
-# digest probe runs off the live corpus.
-SAMPLE_DOC_NAME = "3M_2023Q2_10Q"
+# The sample dump's Filing: deterministic by choice. AMD_2022_10K sits at playlist spot
+# 3 — inside the `--limit 10` runs this milestone — so the demo run itself produces the
+# sample (the earlier 3M_2023Q2_10Q pin sits at spot 17, outside the 10, and would have
+# been skipped by the very run the sample documents).
+SAMPLE_DOC_NAME = "AMD_2022_10K"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,6 +56,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parse_cmd.add_argument(
         "--config", default="default", help="Named config layered over the base config."
+    )
+    parse_cmd.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Parse+chunk only the FIRST N Filings of the doc-selection list, in playlist "
+        "order (the full list by default; first-N semantics as documented for eval runs).",
     )
     ingest = sub.add_parser(
         "ingest", help="Parse, chunk and embed the Filings; replace stale points."
@@ -112,6 +119,8 @@ def run_parse(args: argparse.Namespace) -> int:
     config = load_config(args.config)
 
     playlist = doc_names_playlist()
+    if args.limit is not None:  # --limit N: the FIRST N entries, playlist order intact
+        playlist = playlist[: args.limit]
 
     started = time.perf_counter()
     fetch_report = parsing.fetch_pdfs(playlist)
