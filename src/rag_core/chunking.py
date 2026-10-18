@@ -21,11 +21,13 @@ import hashlib
 import time
 import uuid
 from collections.abc import Sequence
+from pathlib import Path
 
 from docling.chunking import HybridChunker
 from docling_core.transforms.chunker.hierarchical_chunker import DocChunk
 from docling_core.transforms.chunker.tokenizer.base import BaseTokenizer
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+from huggingface_hub import constants as hub_constants
 
 from rag_core.interfaces import Chunk
 from rag_core.logging_setup import log_stage
@@ -92,6 +94,29 @@ def resolve_embedding_tokenizer(embedding_tokenizer: str | BaseTokenizer) -> Bas
     if isinstance(embedding_tokenizer, BaseTokenizer):
         return embedding_tokenizer
     return HuggingFaceTokenizer.from_pretrained(embedding_tokenizer, max_tokens=CHUNK_MAX_TOKENS)
+
+
+def hf_hub_cache_dir() -> Path | None:
+    """The local HF hub cache directory, or None when no cache is configured."""
+    return getattr(hub_constants, "default_cache_path", None)
+
+
+def hf_tokenizer_cached(model_name: str) -> bool:
+    """Whether the model's tokenizer snapshot is already present in the local HF cache.
+
+    The offline gate for chunking tests: when the cache lacks the model, a resolution
+    would hit the network, so the smoketest skips instead (the acceptance demo warms
+    the cache; a bare CI clone stays network-free).
+    """
+    hub_dir = hf_hub_cache_dir()
+    if hub_dir is None:
+        return False
+    snapshot_root = Path(hub_dir) / f"models--{model_name.replace('/', '--')}" / "snapshots"
+    if not snapshot_root.is_dir():
+        return False
+    return any(
+        snapshot.is_dir() and any(snapshot.iterdir()) for snapshot in snapshot_root.iterdir()
+    )
 
 
 def build_chunks(
