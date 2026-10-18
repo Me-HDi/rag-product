@@ -76,7 +76,7 @@ def sample_digest_questions(
 
 
 def served_page(gold_page: int, offset: int, *, page_count: int | None = None) -> int:
-    """Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.
+    """Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.
 
     The behavior at the edges is explicit, not clamped:
 
@@ -186,3 +186,108 @@ def overall_verdict(matches_by_question: Mapping[str, list[dict]]) -> str:
     if not contradictions:
         return "served = gold + 1 \u2713"
     return "contradiction — offset NOT confirmed: " + "; ".join(contradictions)
+
+
+
+
+# --- digest rendering: the markdown blocks a human reads to confirm the offset
+
+
+MAX_QUOTED_CHARS = 1200  # quoted page/evidence text cap: the digest stays a small artifact
+
+MATCH_NOTES = {
+    "N": "matched on the mapped served page",
+    "N+1": "NOT on N; found one page beyond the current mapping",
+    "none": "no match among the candidate pages",
+}
+
+
+def clip_quoted(text: str) -> str:
+    """Quote text clipped for the digest artifact; the cut is never silent."""
+    if len(text) <= MAX_QUOTED_CHARS:
+        return text
+    return text[:MAX_QUOTED_CHARS] + f" …[+{len(text) - MAX_QUOTED_CHARS} chars truncated]"
+
+
+def _quote(text: str) -> str:
+    return "\n".join(f"> {line}" if line else ">" for line in clip_quoted(text).split("\n"))
+
+
+def render_question_block(
+    question: QuestionRecord,
+    *,
+    offset: int,
+    parsed_by_doc: Mapping,
+    verdicts: Sequence[dict],
+) -> str:
+    """The markdown block one Question digests: gold text beside both candidate pages.
+
+    Structure (per ticket/spec): the Question's identity, its gold pages 0-indexed
+    next to BOTH mapped candidate served pages (N and N+1), the gold evidence
+    passage, then the parsed text of each candidate page straight from the parse
+    cache — plus whether that Filing came from the cache (`cached: true`). A
+    candidate page beyond the Filing's parsed page count is labeled, not blanked.
+
+    `parsed_by_doc` maps doc_name → ParsedFiling (the canned parse-cache entries
+    in tests); page text is serialized the same way the probe feeds from:
+    `parsing.page_text`.
+    """
+    from rag_core import parsing  # deferred: rendering stays independent of the parsers
+
+    doc_name = str(question["doc_name"])
+    parsed = parsed_by_doc.get(doc_name)
+    lines: list[str] = [
+        f"### {question['financebench_id']} — {doc_name} ({question['question_type']})",
+        "",
+        "gold page(s) (0-indexed): "
+        + ", ".join(str(v["gold_page"]) for v in verdicts)
+        + f" — offset = {offset}",
+        "mapped served pages: "
+        + "; ".join(
+            (
+                (
+                    f"gold pg {v['gold_page']}: "
+                    if len(verdicts) > 1
+                    else ""
+                )
+                + f"N={v['served_page']} (also printed: N+1={v['served_page'] + 1})"
+            )
+            for v in verdicts
+        ),
+        "parsed document: "
+        + (
+            "cache hit (parsed at most once across runs)"
+            if parsed.cached
+            else "parsed fresh this run"
+        ),
+    ]
+    for verdict in verdicts:
+        gold = verdict["gold_page"]
+        lines += [
+            "",
+        f"verdict: gold pg {gold} → {verdict['match']} ({MATCH_NOTES[verdict['match']]})",
+            "",
+            f"**gold evidence (gold pg {gold})**",
+            "",
+            _quote(
+                "\n---\n".join(
+                    str(entry.get("evidence_text") or entry.get("evidence_text_full_page", ""))
+                    for entry in question["evidence"]
+                    if int(entry["evidence_page_num"]) == gold
+                )
+            ),
+        ]
+        for candidate in (verdict["served_page"], verdict["served_page"] + 1):
+            beyond = parsed.page_count < candidate
+            lines += [
+                "",
+                f"**parsed text of served page {candidate}**",
+                "",
+                (
+                    f"> served page {candidate} — beyond this Filing's "
+                    f"{parsed.page_count} parsed pages: [missing]"
+                    if beyond
+                    else _quote(parsing.page_text(parsed, candidate))
+                ),
+            ]
+    return "\n".join(lines)

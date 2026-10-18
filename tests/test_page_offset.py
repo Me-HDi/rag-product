@@ -306,3 +306,135 @@ def test_overall_verdict_names_the_contradicting_questions():
     assert "q1" not in verdict
     assert "q2" in verdict and "q3" in verdict
     assert "N+1" in verdict and "no match" in verdict
+
+
+# --- digest block rendering: canned parse-cache entry + canned Question records ---
+
+
+def unit_question_on_gold_page(gold_page: int, *, text: str) -> dict:
+    """A canned Question pointing at the fixture Filing's canned parse-cache entry."""
+    return {
+        "financebench_id": "financebench_id_unit",
+        "doc_name": "UNIT_2023_10K",
+        "question_type": "domain-relevant",
+        "evidence": [
+            {
+                "doc_name": "UNIT_2023_10K",
+                "evidence_page_num": gold_page,
+                "evidence_text": text[:40],
+                "evidence_text_full_page": text,
+            }
+        ],
+    }
+
+
+def test_question_block_names_the_question_and_both_candidate_pages(unit_parsed_filing):
+    from rag_core.page_offset import question_matches, render_question_block
+
+    question = unit_question_on_gold_page(
+        0, text="Cash and cash equivalents were 689 million dollars."
+    )
+    verdicts = question_matches(
+        question,
+        offset=1,
+        page_texts={
+            1: "Cash and cash equivalents were 689 million dollars.",
+            2: "Net sales were 34000 million dollars.",
+        },
+    )
+
+    block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": unit_parsed_filing}, verdicts=verdicts
+    )
+
+    assert "### financebench_id_unit — UNIT_2023_10K (domain-relevant)" in block
+    assert "gold page(s) (0-indexed): 0" in block
+    assert "mapped served pages: N=1 (also printed: N+1=2)" in block
+    assert "offset = 1" in block
+    assert "verdict: gold pg 0 → N (matched on the mapped served page)" in block
+
+
+def test_question_block_quotes_gold_evidence_beside_the_parsed_page_texts(unit_parsed_filing):
+    from rag_core.page_offset import question_matches, render_question_block
+
+    evidence = "Cash and cash equivalents."
+    question = unit_question_on_gold_page(0, text=evidence)
+    verdicts = question_matches(
+        question, offset=1, page_texts={1: evidence, 2: "Net sales were 34000 million dollars."}
+    )
+
+    block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": unit_parsed_filing}, verdicts=verdicts
+    )
+
+    assert "> Cash and cash equivalents." in block  # the gold evidence passage, quoted raw
+    assert "> Balance Sheet" in block  # parsed page N (served 1), from the canned cache entry
+    assert "> Cash and cash equivalents were 689 million dollars." in block
+    assert "> Net sales were 34000 million dollars." in block  # parsed page N+1 (served 2)
+
+
+def test_question_block_marks_a_page_beyond_the_parsed_document(unit_parsed_filing):
+    from rag_core.page_offset import question_matches, render_question_block
+
+    question = unit_question_on_gold_page(
+        90, text="Cash and cash equivalents were 689 million dollars."
+    )
+    verdicts = question_matches(question, offset=1, page_texts={})
+
+    block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": unit_parsed_filing}, verdicts=verdicts
+    )
+
+    assert "mapped served pages: N=91 (also printed: N+1=92)" in block
+    assert "served page 91 — beyond this Filing's 2 parsed pages:" in block
+    assert "served page 92 — beyond this Filing's 2 parsed pages:" in block
+    assert "verdict: gold pg 90 → none (no match among the candidate pages)" in block
+
+
+def test_question_block_records_whether_the_parse_came_from_the_cache(unit_parsed_filing):
+    import dataclasses
+
+    from rag_core.page_offset import question_matches, render_question_block
+
+    question = unit_question_on_gold_page(
+        0, text="Cash and cash equivalents were 689 million dollars."
+    )
+    verdicts = question_matches(question, offset=1, page_texts={1: "Cash and cash equivalents..."})
+
+    cached = dataclasses.replace(unit_parsed_filing, cached=True)
+    cached_block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": cached}, verdicts=verdicts
+    )
+    fresh_block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": unit_parsed_filing}, verdicts=verdicts
+    )
+
+    assert "parsed document: cache hit (parsed at most once across runs)" in cached_block
+    assert "parsed document: parsed fresh this run" in fresh_block
+
+
+def test_question_block_clips_long_page_texts():
+    """The clip applies to serialized parsed-page text from the canned cache entry."""
+    from docling_core.types.doc import DocItemLabel, DoclingDocument, PageItem, Size
+
+    from rag_core import parsing
+    from rag_core.page_offset import MAX_QUOTED_CHARS, question_matches, render_question_block
+    from tests.unit_filing import provenance
+
+    long_text = "word " * 600  # ~3000 chars, well past the clip
+    document = DoclingDocument(name="UNIT_2023_10K")
+    document.pages[1] = PageItem(page_no=1, size=Size(width=100.0, height=100.0))
+    document.add_text(label=DocItemLabel.PARAGRAPH, text=long_text, prov=provenance(1))
+    from rag_core.parsing import ParsedFiling
+
+    canned_entry = ParsedFiling(
+        doc_name="UNIT_2023_10K", document=document, pages=parsing.page_infos(document)
+    )
+    question = unit_question_on_gold_page(0, text=long_text[:200])
+    verdicts = question_matches(question, offset=1, page_texts={1: long_text})
+
+    block = render_question_block(
+        question, offset=1, parsed_by_doc={"UNIT_2023_10K": canned_entry}, verdicts=verdicts
+    )
+
+    assert f"[+{len(long_text) - MAX_QUOTED_CHARS} chars truncated]" in block
