@@ -69,3 +69,58 @@ def test_eval_run_help_parses():
 
     assert result.returncode == 0
     assert "--limit" in result.stdout
+
+
+def test_worker_parse_run_logs_fetch_and_chunk_stages(tmp_path, monkeypatch, unit_parsed_filing):
+    """run_parse stage-logs the pipeline end to end: fetch (with config) then per-Filing chunk."""
+    import argparse
+    import dataclasses
+    import json
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+    from tests.unit_filing import WordTokenizer
+
+    (tmp_path / "playlist.txt").write_text("DOC_A_2023_10K\nDOC_B_2023_10K\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "DOC_SELECTION_LIST", tmp_path / "playlist.txt")
+    monkeypatch.setattr(worker, "RESULTS_DIR", tmp_path / "results")
+
+    def fake_parse_filing(doc_name, **_):
+        return dataclasses.replace(unit_parsed_filing, doc_name=doc_name)
+
+    # real build_chunks runs its own chunk stage log; the tokenizer stands in offline
+    monkeypatch.setattr(worker.parsing, "parse_filing", fake_parse_filing)
+    monkeypatch.setattr(
+        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+    )
+    # the sample dump takes identity straight from file+docling; stand in for both
+    def fake_pdf_path(doc_name, *, data_dir=None):
+        return tmp_path / f"{doc_name}.pdf"
+
+    monkeypatch.setattr(worker.parsing, "pdf_path", fake_pdf_path)
+    monkeypatch.setattr(worker.parsing, "file_sha256", lambda _path: "f" * 64)
+    monkeypatch.setattr(worker.parsing, "docling_version", lambda: "1.0.0")
+
+    worker.run_parse(argparse.Namespace(command="parse", config="default"))
+    configure_run_logging(None)  # detach the run sink; console-only onward
+
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "results" / "stage_logs.jsonl").read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    fetch = next(record for record in records if record["stage"] == "fetch")
+    assert fetch["config"] == "default"  # the fetch record names its config
+    assert fetch["filings"] == 2
+    chunks = [record for record in records if record["stage"] == "chunk"]
+    assert sorted(record["doc_name"] for record in chunks) == [
+        "DOC_A_2023_10K",
+        "DOC_B_2023_10K",
+    ]
+    assert all(record["chunks"] == 2 for record in chunks)  # the fixture's two-page yield
+    # the chunk log names the ACTIVE embedding model the tokens were budgeted against
+    from rag_core.config import load_config
+
+    active_model = load_config("default")["embeddings"]["model"]
+    assert all(record["tokenizer"] == str(active_model) for record in chunks)
+    assert all(record["latency_ms"] >= 0 for record in chunks)
