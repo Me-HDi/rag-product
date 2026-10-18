@@ -76,7 +76,7 @@ def sample_digest_questions(
 
 
 def served_page(gold_page: int, offset: int, *, page_count: int | None = None) -> int:
-    """Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.
+    """Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.Map a gold page (0-indexed) to its served page (1-indexed): gold + offset.
 
     The behavior at the edges is explicit, not clamped:
 
@@ -96,3 +96,93 @@ def served_page(gold_page: int, offset: int, *, page_count: int | None = None) -
             f"is outside this filing's pages 1..{page_count}"
         )
     return mapped
+
+
+# --- matching: the normalized verdict heuristic behind the digest's verdict lines
+
+
+def normalize_text(text: str) -> str:
+    """Casefold + collapse whitespace: the digest's documented matching normalization.
+
+    Layout differences between the benchmark's evidence renderings and Docling's
+    page serialization (line breaks, spacing, case) are not content; normalized
+    containment decides the match. Punctuation is kept — numbers and symbols are
+    the content of these Filings.
+    """
+    return " ".join(text.casefold().split())
+
+
+def match_in_pages(
+    evidence_text: str, evidence_text_full_page: str, page_n_text: str, page_n1_text: str
+) -> str:
+    """Where the Evidence lives among the two candidate pages: `"N"`, `"N+1"` or `"none"`.
+
+    Golden rule, per candidate page: normalized `evidence_text` CONTAINED in the
+    normalized parsed page text is a direct hit; otherwise the normalized
+    `evidence_text_full_page` must be contained (the excerpt may not carry every
+    line the benchmark's own full-page rendering has). The full-page text is only
+    the FALLBACK — an excerpt hit is the stronger signal and never widened.
+    Checking stops at the first hit: `N` beats `N+1`, since the digest verdict
+    hinges on whether the CURRENT offset lands the evidence on N.
+    """
+    evidence = normalize_text(evidence_text)
+    evidence_full = normalize_text(evidence_text_full_page)
+    for position, page_text in (("N", page_n_text), ("N+1", page_n1_text)):
+        page = normalize_text(page_text)
+        if (evidence and evidence in page) or (evidence_full and evidence_full in page):
+            return position
+    return "none"
+
+
+def question_matches(
+    question: QuestionRecord, *, offset: int, page_texts: Mapping[int, str]
+) -> list[dict]:
+    """Per-gold-page verdict records for one Question: gold page, mapped page, match.
+
+    `page_texts` maps served page → parsed text of that page (from the parse
+    cache); a candidate page missing from it (beyond the parsed document, or the
+    Filing unparsed) counts as `none`, not as a hit.
+    """
+    verdicts: list[dict] = []
+    for gold_page in sorted({int(entry["evidence_page_num"]) for entry in question["evidence"]}):
+        entries = [e for e in question["evidence"] if int(e["evidence_page_num"]) == gold_page]
+        evidence_text = "\n".join(str(entry.get("evidence_text", "")) for entry in entries)
+        evidence_full = "\n".join(
+            str(entry.get("evidence_text_full_page", "")) for entry in entries
+        )
+        mapped = served_page(gold_page, offset)
+        verdicts.append(
+            {
+                "gold_page": gold_page,
+                "served_page": mapped,
+                "match": match_in_pages(
+                    evidence_text,
+                    evidence_full,
+                    page_texts.get(mapped, ""),
+                    page_texts.get(mapped + 1, ""),
+                ),
+            }
+        )
+    return verdicts
+
+
+def overall_verdict(matches_by_question: Mapping[str, list[dict]]) -> str:
+    """The digest's overall line: `served = gold + 1 ✓`, or the contradicting ids.
+
+    Confirmation means EVERY sampled gold page matched at its mapped served page
+    N. Any `N+1` (evidence a page beyond the current mapping) or `none` (evidence
+    nowhere among the candidates) contradicts, and the line names the Question
+    ids with what they showed, so a human decides on the offset — the probe
+    never auto-switches it.
+    """
+    contradictions = []
+    for question_id, verdicts in sorted(matches_by_question.items()):
+        for verdict in verdicts:
+            gold = verdict["gold_page"]
+            if verdict["match"] == "N+1":
+                contradictions.append(f"{question_id} (gold pg {gold}: found on N+1, not N)")
+            elif verdict["match"] == "none":
+                contradictions.append(f"{question_id} (gold pg {gold}: no match)")
+    if not contradictions:
+        return "served = gold + 1 \u2713"
+    return "contradiction — offset NOT confirmed: " + "; ".join(contradictions)

@@ -44,14 +44,18 @@ def test_gold_page_at_and_beyond_the_last_page_of_a_filing():
 # --- sample selection: the digest's deterministic 10-Question sample -------------
 
 
-def make_question(fid: str, doc_name: str, gold_pages: list[int]) -> dict:
+def make_question(
+    fid: str, doc_name: str, gold_pages: list[int], *, page_texts: dict[int, str] | None = None
+) -> dict:
     """A minimal Question record shaped like the eval-set records (evidence[] included)."""
     return {
         "financebench_id": fid,
         "doc_name": doc_name,
         "question_type": "domain-relevant",
         "evidence": [
-            {"doc_name": doc_name, "evidence_page_num": page}
+            {"doc_name": doc_name, "evidence_page_num": page, **(
+                {"evidence_text": page_texts[page]} if page_texts and page in page_texts else {}
+            )}
             for page in gold_pages
         ],
     }
@@ -189,3 +193,116 @@ def test_anchor_search_yields_nothing_gracefully_when_no_pool_question_sits_on_p
     sample = sample_digest_questions(pool, (DOC_A, DOC_B), sample_size=5)
 
     assert len(sample) == 5  # the plain stride, no crash — the digest reports the gap
+
+
+# --- normalization + the verdict heuristic on canned page texts ------------------
+
+
+def test_normalization_folds_case_and_collapses_whitespace():
+    from rag_core.page_offset import normalize_text
+
+    assert normalize_text("Common Stock,  Par Value $.01") == "common stock, par value $.01"
+    assert normalize_text("MMM\r\n New\tYork") == "mmm new york"
+    assert normalize_text("  ") == ""
+
+
+def test_evidence_text_matching_inside_page_n_is_the_expected_verdict():
+    from rag_core.page_offset import match_in_pages
+
+    page_n = "Header line\nCommon Stock, Par Value $.01 Per Share MMM New York Stock Exchange"
+    page_n1 = "totally different prose"
+
+    assert match_in_pages("Common Stock,  Par Value $.01", "full page?", page_n, page_n1) == "N"
+
+
+def test_match_in_pages_falls_back_to_the_full_page_evidence_text():
+    """evidence_text is an excerpt; the full-page text is evidence too — either hits."""
+    from rag_core.page_offset import match_in_pages
+
+    page_n = "Cover page\nRegistrant 3M Company full text body"
+    page_n1 = "next page  prose"
+
+    # the excerpt misses, the full-page rendering IS the page text:
+    assert match_in_pages("excerpt absent", page_n, page_n, page_n1) == "N"
+    assert match_in_pages("excerpt absent", "next page prose", "nor here", page_n1) == "N+1"
+    assert match_in_pages("absent", "also absent", page_n1, page_n1) == "none"
+
+
+def test_evidence_matching_only_page_n1_is_the_contradiction_flag():
+    """Evidence found only on N+1 says the CURRENT offset maps one page too high."""
+    from rag_core.page_offset import match_in_pages
+
+    assert match_in_pages("Nebraska Public Service?", "", "", "") == "none"
+    assert (
+        match_in_pages("only on the next page", "", "nor on N", "text only on the next page")
+        == "N+1"
+    )
+
+
+def test_missing_page_text_and_absent_evidence_never_match():
+    from rag_core.page_offset import match_in_pages
+
+    assert match_in_pages("gold", "gold", "", "") == "none"
+
+
+def test_question_matches_check_every_gold_page_at_n_and_n1():
+    from rag_core.page_offset import question_matches
+
+    question = make_question(
+        "id00001",
+        DOC_A,
+        [22, 55],
+        page_texts={22: "evidence 22 lives here", 55: "evidence 55 here"},
+    )
+    # served pages 23/24 (gold 22) and 56/57 (gold 55) under offset 1
+    page_texts = {
+        23: "evidence 22 lives here",
+        24: "nope",
+        56: "irrelevant",
+        57: "evidence 55 here",
+    }
+
+    verdicts = question_matches(question, offset=1, page_texts=page_texts)
+
+    assert verdicts == [
+        {"gold_page": 22, "served_page": 23, "match": "N"},
+        {"gold_page": 55, "served_page": 56, "match": "N+1"},
+    ]
+
+
+def test_question_matches_treats_a_page_beyond_the_parsed_document_as_a_gap():
+    from rag_core.page_offset import question_matches
+
+    question = make_question("id00001", DOC_A, [51], page_texts={51: "gold text"})
+    verdicts = question_matches(question, offset=1, page_texts={52: "gold text"})
+
+    assert verdicts == [{"gold_page": 51, "served_page": 52, "match": "N"}]
+    assert question_matches(question, offset=1, page_texts={}) == [
+        {"gold_page": 51, "served_page": 52, "match": "none"}
+    ]
+
+
+def test_overall_verdict_confirms_only_when_every_gold_page_hit_n():
+    from rag_core.page_offset import overall_verdict
+
+    all_hit_n = {
+        "q1": [{"gold_page": 22, "served_page": 23, "match": "N"}],
+        "q2": [{"gold_page": 0, "served_page": 1, "match": "N"}],
+    }
+    assert overall_verdict(all_hit_n) == "served = gold + 1 \u2713"
+
+
+def test_overall_verdict_names_the_contradicting_questions():
+    from rag_core.page_offset import overall_verdict
+
+    mixed = {
+        "q1": [{"gold_page": 22, "served_page": 23, "match": "N"}],
+        "q2": [{"gold_page": 0, "served_page": 1, "match": "N+1"}],
+        "q3": [{"gold_page": 51, "served_page": 52, "match": "none"}],
+    }
+
+    verdict = overall_verdict(mixed)
+
+    assert "q1" not in verdict
+    assert "q2" in verdict and "q3" in verdict
+    assert "N+1" in verdict and "no match" in verdict
