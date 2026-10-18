@@ -167,6 +167,11 @@ def upsert_points(
     return written
 
 
+def count_points(client: Any, collection: str) -> int:
+    """The exact stored point count of a collection — the idempotency proof's probe."""
+    return int(client.count(collection, exact=True).count)
+
+
 def _normalize_alias_entries(response: Any) -> Sequence[Any]:
     """The alias entries of a `get_aliases` answer, accepting the client model or a dict."""
     if isinstance(response, Mapping):
@@ -294,6 +299,7 @@ def ingest_playlist(
     embedding_model: str,
     dimensions: int,
     full_list: bool,
+    prune_stale: bool = False,
     upsert_batch_size: int = DEFAULT_UPSERT_BATCH_SIZE,
     sparse_idf: bool = True,
     alias: str = DOCS_ACTIVE_ALIAS,
@@ -307,7 +313,9 @@ def ingest_playlist(
     point ids make a re-run an overwrite). A FULL, failure-free run then prunes
     points off the doc-selection list and publishes `docs_active` onto the
     collection; a limited (`--limit N`) run does NEITHER — partial ≠ intent to
-    shrink (see the module docstring).
+    shrink (see the module docstring) — unless the operator passes `prune_stale`
+    (the worker's `--prune`), the explicit intent-to-shrink escape hatch, which
+    prunes but never re-points the alias.
     """
     started = time.perf_counter()
     collection = collection_for_model(embedding_model)
@@ -367,12 +375,14 @@ def ingest_playlist(
             collection=collection,
         )
 
-    # -- a full, failure-free run: prune stale points, then publish the alias
-    if full_list and not report.failures and parsed_filings:
+    # -- a full (or explicitly pruned), failure-free run: prune stale points first
+    if (full_list or prune_stale) and not report.failures and parsed_filings:
         delete_stale_points(
             client, collection, present_doc_names=[doc for doc, _ in parsed_filings]
         )
         report.stale_pruned = True
+    # -- a full, failure-free run additionally publishes the alias onto the collection
+    if full_list and not report.failures and parsed_filings:
         report.alias_previous = publish_alias(client, collection, alias=alias)
         report.alias_published = report.alias_previous != collection
 

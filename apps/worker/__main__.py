@@ -10,8 +10,18 @@ chunk it with the HybridChunker tokenized against the ACTIVE embedding model, an
 write the demo artifacts under `results/parse-chunk/`. `digest` is the ticket-05
 gold-page-offset probe: a deterministic sample of 10 Questions printed gold-evidence
 beside the parsed text of the candidate served pages, carrying the explicit offset
-verdict — page metrics stay gated until a human confirms it. `ingest`/`alias`
-(stubs for now) are filled by the store/ingest ticket.
+verdict — page metrics stay gated until a human confirms it.
+
+`ingest` (ticket 04) takes the playlist through the store path: fetch PDFs
+(missing-only), parse through the cache, chunk, embed dense (the configured
+OpenAI-compatible endpoint) + sparse (FastEmbed BM25 client-side), upsert points
+with deterministic ids into `docs_<embedding-model>_v1`, and — on a FULL list run —
+prune points of Filings no longer on the list and publish the `docs_active` alias.
+`--limit N` builds the first-N slice without pruning or alias changes (partial ≠
+intent to shrink); `--prune` after a `--limit` slice is the explicit intent-shrink
+override. Point counts before/after every run land in `last_run.json` under
+`results/ingest/` — the idempotency proof's artifact. `alias --collection <name>`
+re-points `docs_active` without any re-ingest; reads follow immediately.
 """
 
 from __future__ import annotations
@@ -24,12 +34,15 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from rag_core import chunking, data, page_offset, parsing, selection
+from qdrant_client import QdrantClient
+
+from rag_core import chunking, data, embeddings, ingest, page_offset, parsing, selection
 from rag_core.config import load_config
 from rag_core.logging_setup import configure_run_logging, log_stage
 
 DOC_SELECTION_LIST = selection.DOC_SELECTION_LIST  # configs/docs_20.txt: the playlist
 RESULTS_DIR = Path("results/parse-chunk")  # run artifacts, results-dir convention
+INGEST_RESULTS_DIR = Path("results/ingest")  # ingest stage logs + run records
 
 # The sample dump's Filing: deterministic by choice. AMD_2022_10K sits at playlist spot
 # 3 — inside the `--limit 10` runs this milestone — so the demo run itself produces the
@@ -69,11 +82,55 @@ def build_parser() -> argparse.ArgumentParser:
         "order (the full list by default; first-N semantics as documented for eval runs).",
     )
     ingest = sub.add_parser(
-        "ingest", help="Parse, chunk and embed the Filings; replace stale points."
+        "ingest",
+        help="Parse, chunk and embed the Filings; index points, alias and stale-prune.",
+        description="Ticket-04 store path: fetch missing Filings' PDFs, parse them "
+        "through the parse cache, chunk, embed (dense from the configured "
+        "OpenAI-compatible endpoint + client-side FastEmbed BM25 sparse), and upsert "
+        "deterministic-id points into the docs_<embedding-model>_v1 collection. A FULL "
+        "doc-selection-list run also deletes points of Filings no longer on the list "
+        "and publishes the docs_active alias onto the collection. A `--limit N` run "
+        "builds the first-N slice WITHOUT pruning or alias changes (a partial corpus "
+        "definition is not an intent to shrink); `--prune` with `--limit` is the "
+        "explicit shrink override. Stage logs + the per-run point-count record land "
+        "under results/ingest/.",
     )
-    ingest.add_argument("--config", default=None, help="Named config layered over the base config.")
-    alias = sub.add_parser("alias", help="Switch the docs_active alias without re-ingesting.")
-    alias.add_argument("--config", default=None, help="Named config layered over the base config.")
+    ingest.add_argument(
+        "--config", default="default", help="Named config layered over the base config."
+    )
+    ingest.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Ingest only the FIRST N Filings of the doc-selection list, in playlist "
+        "order (never prunes, never re-points the alias).",
+    )
+    ingest.add_argument(
+        "--prune",
+        action="store_true",
+        default=False,
+        help="Explicit intent to shrink: with --limit N, delete every point whose "
+        "Filing is not in the first N of the doc-selection list. Never re-points "
+        "docs_active (an alias publish is a full-run milestone decision).",
+    )
+    alias = sub.add_parser(
+        "alias",
+        help="Switch the docs_active alias without re-ingesting (or just show it).",
+        description="Alias control (ticket 04): with --collection, point the "
+        "docs_active alias at another collection atomically — reads follow "
+        "immediately, no re-ingest. Without --collection, print the current target.",
+    )
+    alias.add_argument(
+        "--config", default="default", help="Named config layered over the base config."
+    )
+    alias.add_argument(
+        "--collection",
+        default=None,
+        help=(
+            "The collection docs_active should stand over "
+            "(omit to just print the current target)."
+        ),
+    )
     digest = sub.add_parser(
         "digest",
         help="Gold-page-offset probe: gold evidence beside parsed pages for 10 Questions.",
@@ -139,6 +196,146 @@ def doc_names_playlist() -> list[str]:
     """The doc-selection list as read: one doc_name per line, in pick order (Filenames)."""
     lines = DOC_SELECTION_LIST.read_text(encoding="utf-8").splitlines()
     return [line.strip() for line in lines if line.strip()]
+
+
+def store_client(config) -> QdrantClient:
+    """The store client the store block asks for (REST URL, long timeout for big upserts)."""
+    return QdrantClient(url=str(config["store"]["url"]), timeout=300)
+
+
+def run_ingest(args: argparse.Namespace) -> int:
+    """fetch → parse (cache) → chunk → embed → upsert → (full: prune + alias publish)."""
+    INGEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    configure_run_logging(INGEST_RESULTS_DIR / "stage_logs.jsonl")
+    config = load_config(args.config)
+
+    playlist = doc_names_playlist()
+    if args.limit is not None:  # --limit N: the FIRST N entries, playlist order intact
+        playlist = playlist[: args.limit]
+
+    started_fetch = time.perf_counter()
+    fetch_report = parsing.fetch_pdfs(playlist)
+    log_stage(
+        "fetch",
+        (time.perf_counter() - started_fetch) * 1000,
+        config=config.name,
+        filings=len(playlist),
+        full_list=args.limit is None,
+        fetched=fetch_report.fetched,
+        already_present=fetch_report.already_present,
+        missing_doc_link=fetch_report.missing_doc_link,
+        fetch_errors=fetch_report.errors,
+    )
+    if fetch_report.errors or fetch_report.missing_doc_link:
+        problems = [f"missing:{name}" for name in fetch_report.missing_doc_link]
+        problems += [f"error:{error['doc_name']}" for error in fetch_report.errors]
+        print(f"fetch problems: {sorted(problems)} — those Filings cannot ingest this run")
+
+    embedder = embeddings.embeddings_from_config(config)
+    store_block = config["store"]
+    client = store_client(config)
+
+    embedding_model = str(config["embeddings"]["model"])
+    collection = ingest.collection_for_model(embedding_model)
+    point_count_before = ingest.count_points(client, collection)
+
+    started = time.perf_counter()
+    report = ingest.ingest_playlist(
+        client,
+        embedder,
+        playlist,
+        embedding_model=embedding_model,
+        dimensions=int(config["embeddings"]["dimensions"]),
+        full_list=args.limit is None,
+        prune_stale=bool(args.prune),
+        upsert_batch_size=int(store_block.get("upsert_batch_size") or 64),
+        sparse_idf=bool((config["embeddings"].get("sparse") or {}).get("requires_idf", True)),
+        parse_config=config.get("parsing"),
+        alias=str(store_block.get("alias") or ingest.DOCS_ACTIVE_ALIAS),
+    )
+    wall_ms = round((time.perf_counter() - started) * 1000, 1)
+    point_count_after = ingest.count_points(client, collection)
+
+    record = {
+        "command": "ingest",
+        "config": config.name,
+        "limit": args.limit,
+        "prune": bool(args.prune),
+        "full_list": args.limit is None,
+        "playlist": len(playlist),
+        "collection": report.collection,
+        "point_count_before": point_count_before,
+        "point_count_after": point_count_after,
+        "chunk_count": report.chunk_count,
+        "upserted_points": report.upserted_points,
+        "cached_parses": report.cached_parses,
+        "failures": report.failures,
+        "stale_pruned": report.stale_pruned,
+        "alias_published": report.alias_published,
+        "alias_previous": report.alias_previous,
+        "points_added": point_count_after - point_count_before,
+        "store_wall_ms": wall_ms,
+    }
+    write_run_record(INGEST_RESULTS_DIR / "last_run.json", record)
+    append_run_record(INGEST_RESULTS_DIR / "run_counts.jsonl", record)
+
+    print(point_count_line(record))
+    return 0 if not report.failures else 1
+
+
+def run_alias(args: argparse.Namespace) -> int:
+    """Show or switch the docs_active alias; a switch is instant, no re-ingest."""
+    INGEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    configure_run_logging(INGEST_RESULTS_DIR / "stage_logs.jsonl")
+    config = load_config(args.config)
+    client = store_client(config)
+    alias_name = str(config["store"].get("alias") or ingest.DOCS_ACTIVE_ALIAS)
+
+    started = time.perf_counter()
+    previous = ingest.alias_target(client, alias_name)
+    target, changed = previous, False
+    if args.collection:
+        returned_previous = ingest.publish_alias(client, args.collection, alias=alias_name)
+        target, changed = args.collection, returned_previous != args.collection
+
+    log_stage(
+        "alias_control",
+        (time.perf_counter() - started) * 1000,
+        alias=alias_name,
+        previous=previous,
+        target=target,
+        changed=changed,
+        config=config.name,
+    )
+    print(f"{alias_name} -> {target or '(unset)'}")
+    return 0
+
+
+def write_run_record(path: Path, record: dict) -> None:
+    """last_run.json: the counts and outcomes of THIS run (overwrite)."""
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def append_run_record(path: Path, record: dict) -> None:
+    """run_counts.jsonl: one JSON line per ingest run (the idempotency proof series)."""
+    with path.open("a", encoding="utf-8") as sink:
+        sink.write(json.dumps(record) + "\n")
+
+
+def point_count_line(record: dict) -> str:
+    """The compact terminal summary: counts, deltas, stale/alias actions."""
+    parts = [
+        f"{record['collection']}: {record['point_count_before']} -> "
+        f"{record['point_count_after']} points "
+        f"(chunks upserted: {record['chunk_count']}, added: {record['points_added']})"
+    ]
+    if record["stale_pruned"]:
+        parts.append("stale-pruned (full/explicit-list run)")
+    if record["alias_published"]:
+        parts.append(f"alias docs_active published (was {record['alias_previous']})")
+    if record["failures"]:
+        parts.append(f"FAILED Filings: {record['failures']}")
+    return " — ".join(parts)
 
 
 def run_parse(args: argparse.Namespace) -> int:
@@ -453,6 +650,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_parse(args)
     if args.command == "digest":
         return run_digest(args)
+    if args.command == "ingest":
+        return run_ingest(args)
+    if args.command == "alias":
+        return run_alias(args)
     print(f"apps.worker {args.command}: not implemented yet — wired by a later ticket")
     return 0
 

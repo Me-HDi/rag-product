@@ -57,6 +57,7 @@ class FakeClient:
         self.deletes: list[tuple[str, object]] = []
         self.alias_ops: list[object] = []
         self.aliases: list[qmodels.AliasDescription] = []
+        self.count_calls: list[tuple[str, bool]] = []
 
     # -- collections ----------------------------------------------------
     def collection_exists(self, collection_name: str) -> bool:
@@ -79,6 +80,13 @@ class FakeClient:
     def delete(self, collection_name: str, points_selector: object) -> bool:
         self.deletes.append((collection_name, points_selector))
         return True
+
+    def count(self, collection_name: str, *, exact: bool = True):
+        """The point-count observation the idempotency proof is built on."""
+        from types import SimpleNamespace
+
+        self.count_calls.append((collection_name, exact))
+        return SimpleNamespace(count=len(self.stored_ids()))
 
     def stored_points(self) -> dict[str, dict]:
         points: dict[str, dict] = {}
