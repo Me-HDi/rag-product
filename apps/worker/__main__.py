@@ -128,6 +128,8 @@ def run_parse(args: argparse.Namespace) -> int:
 
     embedding_model = config["embeddings"]["model"]
     rows: list[dict] = []
+    sample_parsed: parsing.ParsedFiling | None = None
+    sample_chunks: list | None = None
     for doc_name in playlist:
         try:
             parsed = parsing.parse_filing(doc_name)  # emits the `parse` stage log itself
@@ -136,17 +138,14 @@ def run_parse(args: argparse.Namespace) -> int:
             continue
         chunks = chunking.build_chunks(parsed, embedding_tokenizer=str(embedding_model))
         rows.append(filing_row(parsed, chunks))
-        if doc_name == SAMPLE_DOC_NAME:
+        if sample_parsed is None:
             sample_parsed, sample_chunks = parsed, chunks
 
     write_chunk_report(RESULTS_DIR / "chunk_report.csv", rows)
-    write_sample_chunk(
-        RESULTS_DIR / f"sample_{SAMPLE_DOC_NAME}.json",
-        sample_parsed,
-        sample_chunks,
-        pdf_sha256=parsed.pdf_sha256,
-        docling_version=parsed.docling_version,
-    )
+    if sample_parsed is not None and sample_chunks is not None:
+        write_sample_chunk(
+            RESULTS_DIR / f"sample_{sample_parsed.doc_name}.json", sample_parsed, sample_chunks
+        )
 
     total_chunks = sum(row["chunk_count"] for row in rows)
     print(f"parsed {len(rows)}/{len(playlist)} Filings, {total_chunks} chunks — {RESULTS_DIR}")
