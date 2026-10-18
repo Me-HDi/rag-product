@@ -45,12 +45,13 @@ def test_reranker_protocol_is_satisfied_structurally():
 def test_chunk_carries_glossary_payload_fields():
     chunk = Chunk(
         doc_id="d1",
-        doc_name="AMD_2022_10K.pdf",
+        doc_name="AMD_2022_10K",
         page=12,
-        section_path="Item 7",
+        section_path=["Item 7"],
         chunk_hash="abc",
         text="Some filing text.",
     )
-    assert chunk.doc_name == "AMD_2022_10K.pdf"
-    assert chunk.page == 12
+    assert chunk.doc_name == "AMD_2022_10K"
+    assert chunk.page == 12  # served page (1-indexed)
+    assert chunk.section_path == ["Item 7"]  # headings path, list[str]
     assert chunk.score is None  # ordered retrieval may attach a score; it stays optional
