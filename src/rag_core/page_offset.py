@@ -117,20 +117,38 @@ def match_in_pages(
 ) -> str:
     """Where the Evidence lives among the two candidate pages: `"N"`, `"N+1"` or `"none"`.
 
-    Golden rule, per candidate page: normalized `evidence_text` CONTAINED in the
-    normalized parsed page text is a direct hit; otherwise the normalized
-    `evidence_text_full_page` must be contained (the excerpt may not carry every
-    line the benchmark's own full-page rendering has). The full-page text is only
-    the FALLBACK — an excerpt hit is the stronger signal and never widened.
-    Checking stops at the first hit: `N` beats `N+1`, since the digest verdict
-    hinges on whether the CURRENT offset lands the evidence on N.
+    Golden rule, per candidate page, NORMALIZED (casefold + whitespace collapse):
+
+    1. Direct containment: normalized `evidence_text` CONTAINED in the normalized
+       parsed page text is a hit; otherwise the normalized `evidence_text_full_page`
+       must be contained (the excerpt may not carry every line the benchmark's own
+       full-page rendering has).
+    2. Line-coverage fallback: containment fails whenever the page serializes its
+       content in a different order than the benchmark's own rendering — cover pages
+       interleave columns, TableFormer cells come in table order. Each non-empty
+       evidence line of BOTH evidence texts is checked for containment; a page
+       containing at least `LINE_COVERAGE_THRESHOLD` (0.8) of them is a hit.
+
+    The full-page text is only the FALLBACK for direct matching — an excerpt hit is
+    the stronger signal and never widened. Checking stops at the first hit: `N`
+    beats `N+1`, since the digest verdict hinges on whether the CURRENT offset
+    lands the evidence on N.
     """
     evidence = normalize_text(evidence_text)
     evidence_full = normalize_text(evidence_text_full_page)
-    for position, page_text in (("N", page_n_text), ("N+1", page_n1_text)):
-        page = normalize_text(page_text)
+    for position, page_text_value in (("N", page_n_text), ("N+1", page_n1_text)):
+        page = normalize_text(page_text_value)
         if (evidence and evidence in page) or (evidence_full and evidence_full in page):
             return position
+        lines = [
+            normalize_text(line)
+            for line in f"{evidence_text}\n{evidence_text_full_page}".split("\n")
+            if line.strip()
+        ]
+        if lines and page:
+            coverage = sum(1 for line in lines if line in page) / len(lines)
+            if coverage >= LINE_COVERAGE_THRESHOLD:
+                return position
     return "none"
 
 
@@ -194,6 +212,8 @@ def overall_verdict(matches_by_question: Mapping[str, list[dict]]) -> str:
 
 
 MAX_QUOTED_CHARS = 1200  # quoted page/evidence text cap: the digest stays a small artifact
+
+LINE_COVERAGE_THRESHOLD = 0.8  # fallback matching: this share of evidence lines decides
 
 MATCH_NOTES = {
     "N": "matched on the mapped served page",

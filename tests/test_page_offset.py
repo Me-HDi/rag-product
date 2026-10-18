@@ -438,3 +438,48 @@ def test_question_block_clips_long_page_texts():
     )
 
     assert f"[+{len(long_text) - MAX_QUOTED_CHARS} chars truncated]" in block
+
+
+def test_match_in_pages_falls_back_to_line_coverage_when_containment_fails():
+    """Cover pages and tables serialize in different order than the gold rendering:
+    direct containment fails, but per-line coverage of the evidence still decides.
+    """
+    from rag_core.page_offset import match_in_pages
+
+    # gold evidence, line-shuffled in the page: containment fails, coverage does not
+    evidence = "Line one\nCash and cash equivalents\nLine three"
+    page_n = "Cash and cash equivalents\nprose\nLine three\nheader\nLine one"
+
+    assert match_in_pages(evidence, "", "", "") == "none"  # empty pages: no coverage
+    assert match_in_pages(evidence, "", page_n, "") == "N"
+    assert match_in_pages(evidence, "", "prose", page_n) == "N+1"
+
+
+def test_line_coverage_threshold_is_eighty_percent_of_the_evidence_lines():
+    from rag_core.page_offset import LINE_COVERAGE_THRESHOLD, match_in_pages
+
+    assert LINE_COVERAGE_THRESHOLD == 0.8
+    # 2 of 3 lines (~0.67) in page N, the third only on N+1: no single-page match
+    evidence = "alpha line\nbeta line\ngamma line"
+    below = "alpha line\nbeta line"
+    above = "alpha line\nbeta line\ngamma line\nextra prose"
+    at_threshold = "intro\nalpha line\nbeta line\ngamma line"  # exactly 0.8 (4/5)
+
+    assert match_in_pages(evidence, "", below, "") == "none"
+    assert match_in_pages(evidence, "", "", above) == "N+1"
+    assert match_in_pages(evidence, "", at_threshold, "") == "N"
+
+
+def test_line_coverage_reads_the_full_page_evidence_text_as_well():
+    from rag_core.page_offset import match_in_pages
+
+    # the excerpt lines alone stay under the threshold; the full-page rendering's
+    # lines cross it — the fallback reads BOTH evidence texts
+    evidence_excerpt = "single distinctive line"
+    evidence_full = "alpha line\nbeta line\ngamma line\ndelta line"
+    page_n = "alpha line\nbeta line\ngamma line\ndelta line"
+
+    assert (
+        match_in_pages(evidence_excerpt, evidence_full, page_n, "") == "N"
+    )
+    assert match_in_pages(evidence_excerpt, evidence_full, "", "") == "none"

@@ -396,3 +396,50 @@ def test_parse_stage_log_carries_the_knobs_stemming_from_config(tmp_path, staged
     assert record["stage"] == "parse"
     assert (record["ocr"], record["num_threads"]) == (True, 3)
     assert record["cached"] is False  # the cache marker keeps its joint headline spot
+
+
+# --- page text completeness: the benchmark's evidence lives inside tables too ----
+
+
+def test_page_text_includes_table_cell_text_on_the_page(unit_parsed_filing):
+    """Table content is page text: DigestCell items never appeared in page_text before."""
+    from docling_core.types.doc import DocItemLabel, PageItem, Size, TableCell, TableData
+
+    from rag_core.parsing import ParsedFiling, page_infos, page_text
+    from tests.unit_filing import provenance
+
+    document = DoclingDocument(name="unit_doc")
+    document.pages[1] = PageItem(page_no=1, size=Size(width=100.0, height=100.0))
+    document.pages[2] = PageItem(page_no=2, size=Size(width=100.0, height=100.0))
+    def cell(text: str, row: int, col: int) -> TableCell:
+        return TableCell(
+            text=text,
+            start_row_offset_idx=row,
+            end_row_offset_idx=row + 1,
+            start_col_offset_idx=col,
+            end_col_offset_idx=col + 1,
+        )
+
+    data = TableData(
+        num_rows=2,
+        num_cols=2,
+        table_cells=[
+            cell("Cash and cash equivalents", 0, 0),
+            cell("$ 2,605", 0, 1),
+            cell("Accounts receivable", 1, 0),
+            cell("$ 25,332", 1, 1),
+        ],
+    )
+    document.add_table(
+        data=data,
+        prov=provenance(page_no=2),
+        label=DocItemLabel.TABLE,
+    )
+    parsed = ParsedFiling(doc_name="unit_doc", document=document, pages=page_infos(document))
+
+    page2 = page_text(parsed, 2)
+
+    assert "Cash and cash equivalents" in page2
+    assert "$ 2,605" in page2
+    assert "Accounts receivable" in page2
+    assert page_text(parsed, 1) == ""  # page 1 keeps its own text only
