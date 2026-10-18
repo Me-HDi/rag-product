@@ -274,3 +274,61 @@ def test_parse_cache_identity_follows_the_pdf_bytes(tmp_path):
     parse_filing("AMD_2022_10K", data_dir=tmp_path, cache_dir=cache_dir, parse=parse)
 
     assert len(parse.calls) == 2  # identity changed: the cache may not answer for it
+
+
+# --- the fallback doc_links: ir mirrors retire hosts; substitutes keep the corpus whole
+
+
+def test_fetch_falls_back_when_the_primary_doc_link_url_fails(tmp_path):
+    write_doc_info(
+        tmp_path,
+        [{"doc_name": "PEPSICO_2022_10K", "doc_link": "https://mirrors.example/pep.pdf"}],
+    )
+    urls_tried: list[str] = []
+    fallback = parsing.FALLBACK_DOC_LINKS["PEPSICO_2022_10K"]
+
+    def primary_fails_fallback_wins(target, url):
+        urls_tried.append(url)
+        if url == fallback:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"%PDF-1.4 from the fallback")
+            return
+        raise http_error(403)
+
+    report = fetch_pdfs(
+        ["PEPSICO_2022_10K"], data_dir=tmp_path, fetch=primary_fails_fallback_wins
+    )
+
+    assert urls_tried == ["https://mirrors.example/pep.pdf", fallback]
+    assert report.fetched == ["PEPSICO_2022_10K"]
+    assert report.errors == []
+    assert (tmp_path / "pdfs" / "PEPSICO_2022_10K.pdf").read_bytes() == (
+        b"%PDF-1.4" + b" from the fallback"
+    )
+
+
+def test_fetch_records_the_error_when_every_source_fails(tmp_path):
+    write_doc_info(
+        tmp_path,
+        [{"doc_name": "PEPSICO_2022_10K", "doc_link": "https://mirrors.example/pep.pdf"}],
+    )
+
+    def always_fails(target, url):
+        raise http_error(403)
+
+    report = fetch_pdfs(["PEPSICO_2022_10K"], data_dir=tmp_path, fetch=always_fails)
+
+    assert report.fetched == []
+    assert len(report.errors) == 1
+    assert report.errors[0]["doc_name"] == "PEPSICO_2022_10K"
+    assert "403" in report.errors[0]["error"]
+    assert (tmp_path / "pdfs" / "PEPSICO_2022_10K.pdf").exists() is False
+
+
+def test_every_doc_on_the_selection_list_has_a_doc_link_or_a_fallback():
+    """The live corpus stays whole: no doc-name may fetch as unknown forever."""
+    playlist = [line.strip() for line in open("configs/docs_20.txt", encoding="utf-8")]
+    links = parsing.load_doc_links()
+
+    for doc_name in playlist:
+        assert doc_name in links or doc_name in parsing.FALLBACK_DOC_LINKS, doc_name

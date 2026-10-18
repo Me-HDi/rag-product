@@ -27,8 +27,8 @@ import importlib.metadata
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,20 @@ DOC_INFO_FILE = data.DOC_INFO_FILE  # upstream per-filing metadata; doc_link int
 PDFS_DIR = DATA_DIR / "pdfs"
 PARSE_CACHE_DIR = DATA_DIR / "parse_cache"
 CACHE_VERSION = 1
+
+# Substitute doc links, verified page-identical to the benchmark's own renderings (gold
+# evidence text sits on the same PDF page). The upstream doc_links below went dead:
+# pepsico.gcs-web.com answers 403 even to a browser User-Agent and
+# johnsonandjohnson.gcs-web.com stopped resolving at all, so the corpus would be three
+# Filings short forever. The fetcher tries the upstream doc_link first, then these.
+FALLBACK_DOC_LINKS: Mapping[str, str] = {
+    "PEPSICO_2022_10K": "https://investors.pepsico.com/docs/pepsico-5v9wci20/"
+    "media/Files/investors/q4-2022-form-10k.pdf",
+    "JOHNSON_JOHNSON_2022_10K": "https://d18rn0p25nwr6d.cloudfront.net/CIK-0000200406/"
+    "2d8bead4-a89a-4802-8c63-1266ad78e6a2.pdf",
+    "JOHNSON_JOHNSON_2023_8K_dated-2023-08-30": "https://d18rn0p25nwr6d.cloudfront.net/"
+    "CIK-0000200406/387dd5a0-e4c2-4e11-8dfa-179c16a79c2f.pdf",
+}
 
 # The one spot maps a Docling provenance page number to the served page (1-indexed).
 ServedPage = int
@@ -61,12 +75,15 @@ _RETRY_BACKOFF_SECONDS = (1.5, 4.5, 10.0)
 
 @dataclass(frozen=True, slots=True)
 class FetchReport:
-    """What a PDF-fetch pass did: fetched now, already present, lacking a doc_link."""
+    """What a PDF-fetch pass did: fetched now, already present, lacking a doc_link, failing."""
 
     doc_names: list[str]
     fetched: list[str]
     already_present: list[str]
     missing_doc_link: list[str]
+    errors: list[dict] = (  # per-Filing: the doc that could not be fetched at all
+        field(default_factory=list)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +142,9 @@ def fetch_pdfs(
 
     Idempotent like `rag_core.data.fetch_missing`: only missing files are downloaded,
     via the same fetch seam. Filings without a doc_link row are reported and skipped
-    rather than guessed at.
+    rather than guessed at; a fetch that fails at every source (upstream doc_link
+    first, then the verified fallback, if any) is reported in `errors` so one flaky
+    mirror cannot end the run.
     """
     fetcher = stubborn_http_fetch if fetch is None else fetch
     doc_names = list(doc_names)
@@ -134,22 +153,43 @@ def fetch_pdfs(
     fetched: list[str] = []
     already_present: list[str] = []
     missing_doc_link: list[str] = []
+    errors: list[dict] = []
     for doc_name in doc_names:
         target = pdf_path(doc_name, data_dir=data_dir)
         if target.is_file():
             already_present.append(doc_name)
             continue
-        if doc_name not in doc_links:
+        sources = []
+        if doc_name in doc_links:
+            sources.append(doc_links[doc_name])
+        if doc_name in FALLBACK_DOC_LINKS:
+            sources.append(FALLBACK_DOC_LINKS[doc_name])
+        if not sources:
             missing_doc_link.append(doc_name)
             continue
-        fetcher(target, doc_links[doc_name])
-        fetched.append(doc_name)
+        source_error: BaseException | None = None
+        for source in sources:  # upstream doc_link first, verified fallback second
+            try:
+                fetcher(target, source)
+            except Exception as error:  # one dead mirror is a report, not a stop
+                source_error = error
+                continue
+            source_error = None
+            fetched.append(doc_name)
+            break
+        if source_error is not None:
+            errors.append({"doc_name": doc_name, "error": _describe(source_error)})
     return FetchReport(
         doc_names=doc_names,
         fetched=fetched,
         already_present=already_present,
         missing_doc_link=missing_doc_link,
+        errors=errors,
     )
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
 
 
 def stubborn_http_fetch(

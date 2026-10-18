@@ -99,7 +99,6 @@ def run_select(args: argparse.Namespace) -> int:
     print(f"covered {len(covered)}/{len(questions)}")
     return 0
 
-
 def doc_names_playlist() -> list[str]:
     """The doc-selection list as read: one doc_name per line, in pick order (Filenames)."""
     lines = DOC_SELECTION_LIST.read_text(encoding="utf-8").splitlines()
@@ -119,11 +118,12 @@ def run_parse(args: argparse.Namespace) -> int:
     log_stage(
         "fetch",
         (time.perf_counter() - started) * 1000,
-        config=args.config,
+        config=config_name,
         filings=len(playlist),
         fetched=fetch_report.fetched,
         already_present=fetch_report.already_present,
         missing_doc_link=fetch_report.missing_doc_link,
+        fetch_errors=fetch_report.errors,
     )
 
     embedding_model = config["embeddings"]["model"]
