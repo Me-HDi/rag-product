@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -282,6 +283,10 @@ def run_digest(args: argparse.Namespace) -> int:
     """
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
+    # the verdict line carries non-ASCII marks (✓): a cp1252 Windows console must not
+    # crash the probe over its own code page
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     configure_run_logging(results_dir / "stage_logs.jsonl")
     config = load_config(args.config)
     offset = int(config["gold_page_offset"])
@@ -293,6 +298,7 @@ def run_digest(args: argparse.Namespace) -> int:
         {str(question["doc_name"]) for question in questions},
         cache_dir=parsing.PARSE_CACHE_DIR,
     )
+    pool = [question for question in questions if str(question["doc_name"]) in cached]
     sample = page_offset.sample_digest_questions(
         questions, cached, sample_size=args.sample_size
     )
@@ -341,7 +347,7 @@ def run_digest(args: argparse.Namespace) -> int:
         digest_path,
         config_name=config.name,
         offset=offset,
-        pool_size=len(cached),
+        pool_size=len(pool),
         sample_size=args.sample_size,
         page_zero_ids=page_zero_ids,
         questions=sample,
@@ -354,7 +360,8 @@ def run_digest(args: argparse.Namespace) -> int:
         (time.perf_counter() - started) * 1000,
         config=config.name,
         offset=offset,
-        pool_size=len(cached),
+        pool_size=len(pool),
+        cached_filings=len(cached),
         sample=len(sample),
         page_zero_question_ids=page_zero_ids,
         verdict=verdict,
@@ -391,9 +398,12 @@ def write_digest_md(
         "- sample rules: cached pool sorted by financebench_id, strided evenly; at least "
         "one gold-page-0 Question guaranteed (the first sorted page-0 Question backfills "
         "the last stride pick when the stride missed it)",
-        "- matching: normalized containment (casefold + whitespace collapse); "
-        "evidence_text first, evidence_text_full_page as the fallback; candidates are "
-        "the mapped served pages N and N+1",
+        "- matching: normalized (casefold + whitespace collapse) evidence_text containment "
+        "first, evidence_text_full_page as the fallback; failing both, per-line coverage "
+        f"of the evidence over the page at >= {page_offset.LINE_COVERAGE_THRESHOLD:.0%} decides "
+        "(cover pages and TableFormer cells serialize in a different order than the "
+        "benchmark's rendering — direct containment alone would report false misses); "
+        "candidates are the mapped served pages N and N+1",
         "- gold-page-0 Questions in the sample: "
         + (", ".join(page_zero_ids) if page_zero_ids else "NONE — pool has none to sample"),
         "",

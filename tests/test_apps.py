@@ -288,3 +288,17 @@ def test_worker_digest_run_writes_the_digest_artifact_and_stage_logs(
 
     printed = capsys.readouterr().out
     assert "financebench_id_unit" in printed and "served = gold + 1" in printed
+
+
+def test_worker_digest_help_and_argv_defaults():
+    result = run("apps.worker", "digest", "--help")
+
+    assert result.returncode == 0
+    assert "gold" in result.stdout and "verdict" in result.stdout
+
+    from apps.worker.__main__ import build_parser
+
+    args = build_parser().parse_args(["digest"])
+    assert args.config == "default"
+    assert args.sample_size == 10
+    assert args.results_dir == "results/page-offset"
