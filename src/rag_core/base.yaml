@@ -12,10 +12,18 @@ serving:
     retries: 3
 embeddings: # served by the ADR-0001 stack: TEI/BAAI/bge-m3 dense cosine (1024 dims)
   provider: openai
-  base_url: null
+  base_url: http://localhost:8081 # the compose `tei` service; overlay to swap endpoints
   model: BAAI/bge-m3 # the ACTIVE embedding model; the HybridChunker tokenizes against it
   dimensions: 1024
   api_key_env: null
+  batch_size: 16 # texts per /v1/embeddings request (TEI CPU: small steady batches)
+  sparse: # client-side BM25 (fastembed) — the served endpoint has no sparse route
+    model: Qdrant/bm25 # fastembed name; scores expect the collection IDF modifier
+    requires_idf: true # create the sparse index with `Modifier.IDF` when true
+store: # the Qdrant the ingest writes to; reads go through the alias by default
+  url: http://localhost:6333
+  alias: docs_active
+  upsert_batch_size: 64 # points per upsert call
 retrieval:
   top_k: 8
   prefetch_multiplier: 4

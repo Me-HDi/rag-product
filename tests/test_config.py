@@ -27,7 +27,13 @@ def test_base_defaults_match_the_spec(tmp_path):
         "model",
         "dimensions",
         "api_key_env",
+        "batch_size",
+        "sparse",
     }
+    assert config["embeddings"]["model"] == "BAAI/bge-m3"  # the ACTIVE model (spec stack)
+    assert config["embeddings"]["dimensions"] == 1024
+    assert set(config["store"]) == {"url", "alias", "upsert_batch_size"}
+    assert config["store"]["alias"] == "docs_active"
     assert set(config["retrieval"]) == {"top_k", "prefetch_multiplier", "rrf_k"}
     assert config["retrieval"]["top_k"] == 8  # spec default
     assert config["reranker"]["enabled"] is False  # off by default
