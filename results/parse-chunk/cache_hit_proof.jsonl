@@ -1,0 +1,9 @@
+{"stage":"parse","latency_ms":676279.6765999992,"doc_name":"BOEING_2022_10K","key":"BOEING_2022_10K-09285ff7ee737d33-docling-2.140.0","cached":false,"ocr":false,"num_threads":12,"page_count":190}
+{"stage":"parse","latency_ms":963129.3280000009,"doc_name":"AMERICANEXPRESS_2022_10K","key":"AMERICANEXPRESS_2022_10K-d3bbc7ab23d6160e-docling-2.140.0","cached":false,"ocr":false,"num_threads":12,"page_count":260}
+{"stage":"parse","latency_ms":344816.65950000024,"doc_name":"AMD_2022_10K","key":"AMD_2022_10K-a3bd74088fae0ad4-docling-2.140.0","cached":false,"ocr":false,"num_threads":12,"page_count":121}
+{"stage":"parse","latency_ms":514.412500000617,"doc_name":"BOEING_2022_10K","key":"BOEING_2022_10K-09285ff7ee737d33-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":190}
+{"stage":"parse","latency_ms":464.28480000031414,"doc_name":"AMERICANEXPRESS_2022_10K","key":"AMERICANEXPRESS_2022_10K-d3bbc7ab23d6160e-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":260}
+{"stage":"parse","latency_ms":199.6026000015263,"doc_name":"AMD_2022_10K","key":"AMD_2022_10K-a3bd74088fae0ad4-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":121}
+{"stage":"parse","latency_ms":454.352699998708,"doc_name":"BOEING_2022_10K","key":"BOEING_2022_10K-09285ff7ee737d33-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":190}
+{"stage":"parse","latency_ms":438.18219999957364,"doc_name":"AMERICANEXPRESS_2022_10K","key":"AMERICANEXPRESS_2022_10K-d3bbc7ab23d6160e-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":260}
+{"stage":"parse","latency_ms":205.37849999891478,"doc_name":"AMD_2022_10K","key":"AMD_2022_10K-a3bd74088fae0ad4-docling-2.140.0","cached":true,"ocr":false,"num_threads":12,"page_count":121}
