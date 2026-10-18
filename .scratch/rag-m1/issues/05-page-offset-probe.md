@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (parse cache + provenance needed), 02 (Questions).
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 - [ ] gold-page-offset mapping function unit-tested (0-indexed gold → 1-indexed served)
 - [ ] command prints, for the sample Questions, gold evidence text adjacent to parsed page text for both candidate pages
