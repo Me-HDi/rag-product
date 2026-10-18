@@ -291,3 +291,16 @@ def render_question_block(
                 ),
             ]
     return "\n".join(lines)
+
+
+def cached_doc_names_for(doc_names: Iterable[str], *, cache_dir) -> set[str]:
+    """The doc_names of `doc_names` with a parse-cache entry under `cache_dir`.
+
+    The pool filter of the digest sample: the probe must not sample a Question
+    whose Filing would force a parse just to look. Cache entry names embed the
+    filing identity (`<doc_name>-<pdf sha16>-docling-<version>.json`), so matching
+    is by `<doc_name>-` prefix — doc_names may themselves contain dashes.
+    """
+    cache_dir = cache_dir if hasattr(cache_dir, "glob") else cache_dir
+    files = [path.name for path in cache_dir.glob("*.json")]
+    return {name for name in doc_names if any(f.startswith(f"{name}-") for f in files)}

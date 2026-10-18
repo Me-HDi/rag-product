@@ -212,3 +212,79 @@ def test_worker_parse_run_logs_fetch_and_chunk_stages(tmp_path, monkeypatch, uni
     active_model = load_config("default")["embeddings"]["model"]
     assert all(record["tokenizer"] == str(active_model) for record in chunks)
     assert all(record["latency_ms"] >= 0 for record in chunks)
+
+
+def test_worker_digest_run_writes_the_digest_artifact_and_stage_logs(
+    tmp_path, monkeypatch, unit_parsed_filing, capsys
+):
+    """`python -m apps.worker digest` — offline probe over canned eval set + parse cache."""
+    import argparse
+    import dataclasses
+    import json
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+
+    questions = [
+        {
+            "financebench_id": "financebench_id_unit",
+            "doc_name": "UNIT_2023_10K",
+            "question_type": "domain-relevant",
+            "evidence": [
+                {
+                    "doc_name": "UNIT_2023_10K",
+                    "evidence_page_num": 0,
+                    "evidence_text": "Cash and cash equivalents were 689 million dollars.",
+                    "evidence_text_full_page": (
+                        "Cash and cash equivalents were 689 million dollars."
+                    ),
+                }
+            ],
+        }
+    ]
+    eval_set = tmp_path / "eval_set.json"
+    eval_set.write_text(json.dumps(questions), encoding="utf-8")
+    cache_dir = tmp_path / "parse_cache"
+    cache_dir.mkdir()
+    cache_entry = cache_dir / "UNIT_2023_10K-abcdef1234567890-docling-1.0.0.json"
+    cache_entry.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(worker.selection, "EVAL_SET_PATH", eval_set)
+    monkeypatch.setattr(worker.parsing, "PARSE_CACHE_DIR", cache_dir)
+
+    def fake_parse_filing(doc_name, **_):
+        # a cache hit: the probe re-parses nothing, `cached: true` flows everywhere
+        return dataclasses.replace(unit_parsed_filing, doc_name=doc_name, cached=True)
+
+    monkeypatch.setattr(worker.parsing, "parse_filing", fake_parse_filing)
+
+    results_dir = tmp_path / "results" / "page-offset"
+    worker.run_digest(
+        argparse.Namespace(
+            command="digest", config="default", sample_size=10, results_dir=str(results_dir)
+        )
+    )
+    configure_run_logging(None)
+
+    digest = (results_dir / "digest.md").read_text(encoding="utf-8")
+    assert "gold_page_offset = 1" in digest  # the config value under probe
+    assert "### financebench_id_unit — UNIT_2023_10K (domain-relevant)" in digest
+    assert "gold page(s) (0-indexed): 0" in digest  # THE page-0 headline case in the sample
+    assert "served = gold + 1" in digest  # the explicit overall verdict line
+    assert "| financebench_id_unit |" in digest  # the per-Question verdict table
+    assert "cache hit" in digest
+
+    records = [
+        json.loads(line)
+        for line in (results_dir / "stage_logs.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    digest_records = [record for record in records if record["stage"] == "digest"]
+    assert digest_records[0]["financebench_id"] == "financebench_id_unit"
+    assert digest_records[0]["cached"] is True
+    assert digest_records[0]["gold_pages"] == [0]
+    verdict_record = next(record for record in records if record["stage"] == "digest_verdict")
+    assert "served = gold + 1" in verdict_record["verdict"]
+    assert verdict_record["page_zero_question_ids"] == ["financebench_id_unit"]
+
+    printed = capsys.readouterr().out
+    assert "financebench_id_unit" in printed and "served = gold + 1" in printed
