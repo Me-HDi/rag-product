@@ -332,3 +332,67 @@ def test_every_doc_on_the_selection_list_has_a_doc_link_or_a_fallback():
 
     for doc_name in playlist:
         assert doc_name in links or doc_name in parsing.FALLBACK_DOC_LINKS, doc_name
+
+
+# --- parse knobs: local pipeline performance settings, config-driven (ADR-0001 spirit) --
+
+
+def test_pipeline_options_builder_maps_knobs_to_the_docling_pipeline():
+    from docling.datamodel.pipeline_options import AcceleratorDevice, TableFormerMode
+
+    from rag_core.parsing import ParsingKnobs, build_pipeline_options
+
+    options = build_pipeline_options(
+        ParsingKnobs(ocr=False, table_mode="accurate", num_threads=12)
+    )
+
+    assert options.do_ocr is False
+    assert options.do_table_structure is True  # tables carry the numbers; structure stays on
+    assert options.table_structure_options.mode == TableFormerMode.ACCURATE
+    assert options.accelerator_options.num_threads == 12
+    assert options.accelerator_options.device == AcceleratorDevice.CPU
+
+    other = build_pipeline_options(ParsingKnobs(ocr=True, table_mode="fast", num_threads=2))
+    assert other.do_ocr is True
+    assert other.table_structure_options.mode == TableFormerMode.FAST
+    assert other.accelerator_options.num_threads == 2
+
+
+def test_parsing_knobs_read_the_config_block_with_defaults_for_missing_keys():
+    from rag_core.parsing import ParsingKnobs
+
+    defaults = ParsingKnobs()
+    assert ParsingKnobs.from_config(None) == defaults
+    assert ParsingKnobs.from_config({}) == defaults
+    assert ParsingKnobs.from_config({"ocr": True}) == ParsingKnobs(
+        ocr=True, table_mode=defaults.table_mode, num_threads=defaults.num_threads
+    )
+    assert ParsingKnobs.from_config({"num_threads": 0}) == defaults  # falsey never disables
+
+
+def test_base_config_carries_the_parsing_block_wired_to_the_knob_defaults():
+    from rag_core.config import load_config
+
+    block = load_config("default")["parsing"]
+    defaults = parsing.ParsingKnobs()
+    assert block["ocr"] == defaults.ocr
+    assert block["table_mode"] == defaults.table_mode
+    assert block["num_threads"] == defaults.num_threads
+
+
+def test_parse_stage_log_carries_the_knobs_stemming_from_config(tmp_path, staged):
+    seed_pdf(tmp_path, "AMD_2022_10K")
+    parse = fake_parse(DoclingDocument(name="amdk"))
+
+    parse_filing(
+        "AMD_2022_10K",
+        data_dir=tmp_path,
+        cache_dir=tmp_path / "cache",
+        parse=parse,
+        parsing_config={"ocr": True, "table_mode": "fast", "num_threads": 3},
+    )
+
+    record = json.loads(staged.getvalue().splitlines()[0])
+    assert record["stage"] == "parse"
+    assert (record["ocr"], record["num_threads"]) == (True, 3)
+    assert record["cached"] is False  # the cache marker keeps its joint headline spot

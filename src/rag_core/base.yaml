@@ -22,6 +22,11 @@ retrieval:
   rrf_k: 60
 reranker:
   enabled: false
+parsing: # local Docling pipeline options — non-provider knobs live in config too (ADR-0001)
+  ocr: false # born-digital SEC filings: the embedded text layer is exact; OCR adds hours, not text
+  table_mode: accurate # TableFormer mode: tables carry the benchmark's gold numbers
+  num_threads: 12 # logical cores (os.cpu_count()) on the authoring box; parse is CPU-bound and
+    # takes them all — mirrors the ParsingKnobs default (os.cpu_count()); overlay per machine
 eval:
   judge_llm:
     provider: openai

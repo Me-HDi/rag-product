@@ -132,7 +132,9 @@ def run_parse(args: argparse.Namespace) -> int:
     sample_chunks: list | None = None
     for doc_name in playlist:
         try:
-            parsed = parsing.parse_filing(doc_name)  # emits the `parse` stage log itself
+            parsed = parsing.parse_filing(  # emits the `parse` stage log itself
+                doc_name, parsing_config=config.get("parsing")
+            )
         except Exception as error:  # one flaky Filing must not kill the playlist
             log_stage("parse", 0.0, doc_name=doc_name, error=f"{type(error).__name__}: {error}")
             continue

@@ -41,12 +41,10 @@ def test_build_chunks_smoketests_the_real_embedding_tokenizer(unit_parsed_filing
     tokenizer = resolve_embedding_tokenizer(EMBEDDING_MODEL)
     chunks = build_chunks(unit_parsed_filing, embedding_tokenizer=tokenizer)
 
-    assert [chunk.text for chunk in chunks] == list(  # actual token-budgeted chunking ran
-        {
-            "Cash and cash equivalents were 689 million dollars.",
-            "Net sales were 34000 million dollars.",
-        }
-    )
+    assert [chunk.text for chunk in chunks] == [  # actual token-budgeted chunking ran
+        "Cash and cash equivalents were 689 million dollars.",
+        "Net sales were 34000 million dollars.",
+    ]
     assert all(1 <= chunk.page <= 2 for chunk in chunks)
     assert all(chunk.chunk_hash for chunk in chunks)
     doc_id_values = {chunk.doc_id for chunk in chunks}

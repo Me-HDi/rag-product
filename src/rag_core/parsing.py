@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import os
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +121,77 @@ class ParsedFiling:
 def pdf_path(doc_name: str, *, data_dir: Path = DATA_DIR) -> Path:
     """The on-disk PDF path of a Filing: `<data_dir>/pdfs/<doc_name>.pdf`."""
     return Path(data_dir) / "pdfs" / f"{doc_name}.pdf"
+
+
+def _cpu_threads() -> int:
+    """All logical cores (1 when the count is unavailable): the thread-count default.
+
+    Parsing is CPU-bound pure compute (layout model + TableFormer over page images),
+    nothing else runs on this box during a parse, so every logical core works; the
+    OS scheduler still shares them with anything that shows up mid-run.
+    """
+    return os.cpu_count() or 1
+
+
+@dataclass(frozen=True)
+class ParsingKnobs:
+    """Local Docling pipeline settings, config-driven — non-provider knobs in config too.
+
+    `ocr=False`: SEC filings are born-digital PDFs — the embedded text layer is exact,
+    OCR only burns CPU per page to reproduce it (the with-OCR baseline measured
+    ~3.7 s/page; the OCR-off expectation is closer to 1 s/page or better).
+    `table_mode="accurate"`: tables carry the benchmark's gold numbers, so TableFormer
+    runs in its most accurate mode — table-structure extraction itself stays on
+    regardless of `ocr`, `table_mode` tunes its accuracy/speed instead.
+    `num_threads` defaults to every logical core (see `_cpu_threads`).
+    """
+
+    ocr: bool = False
+    table_mode: str = "accurate"
+    num_threads: int = field(default_factory=_cpu_threads)
+
+    @classmethod
+    def from_config(cls, block: Mapping[str, Any] | None) -> "ParsingKnobs":
+        """The knobs a config `parsing:` block asks for; absent/falsey keys → defaults.
+
+        Falsey never disables: `ocr: false` equals the default anyway, while
+        `num_threads: 0` or `table_mode: ""` cannot mean "no threads"/"no mode" —
+        such keys fall back to the base default instead of zeroing anything out.
+        """
+        base = cls()
+        if block is None:
+            return base
+        return cls(
+            ocr=bool(block.get("ocr") or base.ocr),
+            table_mode=str(block.get("table_mode") or base.table_mode),
+            num_threads=int(block.get("num_threads") or base.num_threads),
+        )
+
+
+def build_pipeline_options(knobs: ParsingKnobs) -> Any:
+    """The Docling `PdfPipelineOptions` a parse runs under, mapped purely from knobs.
+
+    Kept a plain function so the knobs → pipeline wiring is testable without
+    launching Docling's layout models.
+    """
+    from docling.datamodel.pipeline_options import (
+        AcceleratorDevice,
+        AcceleratorOptions,
+        PdfPipelineOptions,
+        TableFormerMode,
+    )
+
+    options = PdfPipelineOptions()
+    options.do_ocr = knobs.ocr
+    # Table structure stays on independently of OCR: the benchmark's gold numbers sit
+    # in tables, and `table_mode` tunes that extractor's accuracy (TableFormer
+    # ACCURATE/FAST), it does not toggle the extractor off.
+    options.do_table_structure = True
+    options.table_structure_options.mode = TableFormerMode[knobs.table_mode.upper()]
+    options.accelerator_options = AcceleratorOptions(
+        num_threads=knobs.num_threads, device=AcceleratorDevice.CPU
+    )
+    return options
 
 
 def load_doc_links(data_dir: Path = DATA_DIR) -> dict[str, str]:
@@ -279,6 +351,7 @@ def parse_filing(
     *,
     data_dir: Path = DATA_DIR,
     cache_dir: Path = PARSE_CACHE_DIR,
+    parsing_config: Mapping[str, Any] | None = None,
     parse: Callable[[Path], DoclingDocument] | None = None,
 ) -> ParsedFiling:
     """Parse one Filing PDF through the parse cache; a cache hit re-parses nothing.
@@ -288,12 +361,16 @@ def parse_filing(
     same Filing (same PDF bytes, same docling) loads the cached document instead of
     parsing, and the `parse` stage log says so with `cached: true` (the acceptance
     hook for "parse happens at most once across runs").
+
+    `parsing_config` carries the local pipeline knobs (`ParsingKnobs.from_config`);
+    fresh parses run under them, cache hits don't re-run the pipeline at all.
     """
     pdf = pdf_path(doc_name, data_dir=data_dir)
     if not pdf.is_file():
         raise FileNotFoundError(
             f"missing Filing PDF for {doc_name!r}: {pdf} — run the fetch step first"
         )
+    knobs = ParsingKnobs.from_config(parsing_config)
     key = parse_cache_key(doc_name, file_sha256(pdf), docling_version=docling_version())
     cache_file = Path(cache_dir) / f"{key}.json"
 
@@ -304,7 +381,7 @@ def parse_filing(
         pdf_sha256: str | None = None
         docling_version_used: str | None = None
     else:
-        parser = _docling_pdf_parse if parse is None else parse
+        parser = parse if parse is not None else partial(_docling_pdf_parse, knobs=knobs)
         document = parser(pdf)
         pdf_sha256 = file_sha256(pdf)
         docling_version_used = docling_version()
@@ -325,6 +402,8 @@ def parse_filing(
         doc_name=doc_name,
         key=key,
         cached=cached,
+        ocr=knobs.ocr,
+        num_threads=knobs.num_threads,
         page_count=parsed.page_count,
     )
     return parsed
@@ -339,19 +418,18 @@ def _write_cache(cache_file: Path, document: DoclingDocument) -> None:
 
 
 @lru_cache(maxsize=1)
-def _docling_converter() -> Any:
-    """The PDF DocumentConverter, built once so layout models load at most once."""
+def _docling_converter(knobs: ParsingKnobs) -> Any:
+    """The PDF DocumentConverter for one knob set, built once: layout models load at most once."""
     from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    pipeline_options = PdfPipelineOptions()
-    pipeline_options.do_ocr = False  # text-native SEC filings; OCR adds heat, not text
     return DocumentConverter(
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)}
+        format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_options=build_pipeline_options(knobs))
+        }
     )
 
 
-def _docling_pdf_parse(pdf: Path) -> DoclingDocument:
+def _docling_pdf_parse(pdf: Path, knobs: ParsingKnobs) -> DoclingDocument:
     """The real parse seam: Docling conversion of one Filing PDF (CPU-bound)."""
-    return _docling_converter().convert(pdf).document
+    return _docling_converter(knobs).convert(pdf).document
