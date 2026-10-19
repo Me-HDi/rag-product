@@ -25,11 +25,13 @@ All of it is assembled config-driven into one object satisfying the
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 # A transport posts one request: (url, json body) -> parsed json payload. The
@@ -153,6 +155,87 @@ class EndpointEmbeddings:
         return vectors
 
 
+class EmbedCache:
+    """A persistent append-only dense-vector store, git-ignored JSONL.
+
+    Keys are `sha256(model_id + "\\0" + text)` so a model swap can never recycle
+    another model's vectors. One line per entry: `{"key":…, "v":[floats]}` — the
+    file is loaded once, appended after each fresh batch, never rewritten.
+    """
+
+    def __init__(self, path: str | Any) -> None:
+        self.path = Path(path)
+        self._entries: dict[str, list[float]] | None = None
+
+    def _load(self) -> dict[str, list[float]]:
+        if self._entries is None:
+            entries: dict[str, list[float]] = {}
+            if self.path.is_file():
+                for line in self.path.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        record = json.loads(line)
+                        entries[record["key"]] = record["v"]
+            self._entries = entries
+        return self._entries
+
+    @staticmethod
+    def key(model: str, text: str) -> str:
+        return hashlib.sha256(f"{model}\0{text}".encode("utf-8")).hexdigest()
+
+    def get(self, model: str, text: str) -> list[float] | None:
+        return self._load().get(self.key(model, text))
+
+    def put(self, model: str, text: str, vector: list[float]) -> None:
+        self._load()[self.key(model, text)] = vector
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as sink:
+            sink.write(json.dumps({"key": self.key(model, text), "v": vector}) + "\n")
+
+
+class CachedEmbeddings:
+    """Wraps an `Embeddings`: dense vectors replayed from cache when already paid for.
+
+    Fresh texts go to the wrapped embedder in ONE pass (its own batching applies)
+    and land in the cache afterwards; sparse vectors are always recomputed
+    client-side (BM25 is local, free, and cheap). Restarted or repeated runs hit
+    the cache — a rate-limited provider is never re-billed for work already done.
+    """
+
+    def __init__(self, embedder: Any, cache: EmbedCache) -> None:
+        self.embedder = embedder
+        self.cache = cache
+        self.last_cache_hits = 0  # how many vectors the last embed() took from cache
+
+    def model(self) -> str:
+        return str(getattr(dense_client(self.embedder), "model", ""))
+
+    @property
+    def total_prompt_tokens(self) -> int:
+        """Usage of the underlying dense endpoint (cached vectors are free)."""
+        return int(getattr(dense_client(self.embedder), "total_prompt_tokens", 0))
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        model_id = self.model()
+        vectors: dict[int, list[float]] = {}
+        fresh: list[tuple[int, str]] = []
+        for position, text in enumerate(texts):
+            cached = self.cache.get(model_id, text)
+            if cached is None:
+                fresh.append((position, text))
+            else:
+                vectors[position] = cached
+        self.last_cache_hits = len(texts) - len(fresh)
+        if fresh:
+            fresh_vectors = self.embedder.embed([text for _, text in fresh])
+            for (position, text), vector in zip(fresh, fresh_vectors):
+                vectors[position] = vector
+                self.cache.put(model_id, text, vector)
+        return [vectors[position] for position in range(len(texts))]
+
+    def embed_sparse(self, texts: Sequence[str]) -> list:
+        return self.embedder.embed_sparse(texts)
+
+
 class Bm25SparseClient:
     """Sparse vectors from FastEmbed's BM25, computed client-side.
 
@@ -196,6 +279,16 @@ class EmbeddingClient:
         return self.sparse.embed_sparse(texts)
 
 
+def dense_client(embedder: Any) -> Any:
+    """The dense endpoint object behind an (optionally wrapped) `Embeddings`."""
+    target = embedder
+    for _ in range(4):
+        if hasattr(target, "total_prompt_tokens"):
+            return target
+        target = getattr(target, "dense", target)
+    return target
+
+
 def probe_endpoint(
     embedder: Any,
     *,
@@ -209,7 +302,6 @@ def probe_endpoint(
     wrong-sized contract), never be worked around with a guessed size. Returns an
     artifact-ready dict (model id, served dims, latency, usage) — never the key.
     """
-    dense = getattr(embedder, "dense", embedder)
     started = time.perf_counter()
     vectors = embedder.embed(list(texts))
     latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -219,6 +311,7 @@ def probe_endpoint(
             f"probe failed: served dense dims {sorted(set(dims))} but config expects "
             f"{expected_dimensions} — refusing to bootstrap a collection on this contract"
         )
+    dense = dense_client(embedder)
     return {
         "model": str(getattr(dense, "model", "")),
         "route": str(getattr(dense, "route", "")),
@@ -234,10 +327,11 @@ def embeddings_from_config(config: Mapping[str, Any]) -> EmbeddingClient:
     """The `Embeddings` the config's `embeddings:` block describes.
 
     Provider details live only here (ADR-0001): base_url, model, dimensions,
-    batch size, whether the `dimensions` request parameter goes out at all,
-    rate-limit retries, api key resolved through the block, and the sparse
-    sub-block naming the client-side BM25 model. The sparse model materializes
-    on first use — building never touches the network.
+    batch_size, whether the `dimensions` request parameter goes out at all,
+    rate-limit retries, api key resolved through the block, the sparse
+    sub-block naming the client-side BM25 model, and the optional
+    `cache_path` (set = dense vectors are stored/replayed across runs). The
+    sparse model materializes on first use — building never touches the network.
     """
     block = config["embeddings"]
     # the key a config block resolves to: literal `api_key` (secrets.yaml) wins,
@@ -259,7 +353,12 @@ def embeddings_from_config(config: Mapping[str, Any]) -> EmbeddingClient:
     sparse = Bm25SparseClient(
         model_name=str(sparse_block.get("model") or QDRANT_BM25),
     )
-    return EmbeddingClient(dense=dense, sparse=sparse)
+    client = EmbeddingClient(dense=dense, sparse=sparse)
+    cache_path = block.get("cache_path")
+    if cache_path:
+        # store round-trip: restarted and repeated runs replay instead of re-billing
+        return CachedEmbeddings(client, EmbedCache(str(cache_path)))
+    return client
 
 
 def sparse_requires_idf(config: Mapping[str, Any]) -> bool:

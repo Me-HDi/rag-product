@@ -244,14 +244,18 @@ def run_ingest(args: argparse.Namespace) -> int:
     probe_info = embeddings.probe_endpoint(
         embedder, expected_dimensions=int(config["embeddings"]["dimensions"])
     )
-    log_stage("probe", 0.0, **probe_info)
+    log_stage(
+        "probe",
+        float(probe_info.get("latency_ms", 0.0)),
+        **{key: value for key, value in probe_info.items() if key != "latency_ms"},
+    )
     store_block = config["store"]
     client = store_client(config)
 
     embedding_model = str(config["embeddings"]["model"])
     collection = ingest.collection_for_model(embedding_model)
     point_count_before = ingest.count_points(client, collection)
-    dense_client = getattr(embedder, "dense", embedder)
+    dense_client = embeddings.dense_client(embedder)
     tokens_before = getattr(dense_client, "total_prompt_tokens", 0)
 
     started = time.perf_counter()

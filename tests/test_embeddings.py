@@ -310,6 +310,94 @@ class TestSparseBm25Client:
         assert sparse_block["requires_idf"] is True
 
 
+class TestEmbedCache:
+    def test_key_binds_vectors_to_the_model_that_produced_them(self):
+        assert embeddings.EmbedCache.key("model/a", "text") != embeddings.EmbedCache.key(
+            "model/b", "text"
+        )
+        assert embeddings.EmbedCache.key("model/a", "text") == embeddings.EmbedCache.key(
+            "model/a", "text"
+        )
+
+    def test_entries_survive_a_new_instance(self, tmp_path):
+        cache = embeddings.EmbedCache(tmp_path / "embed_cache.jsonl")
+        cache.put("m/a", "text one", [0.1, 0.2])
+
+        reloaded = embeddings.EmbedCache(tmp_path / "embed_cache.jsonl")
+
+        assert reloaded.get("m/a", "text one") == [0.1, 0.2]
+        assert reloaded.get("m/a", "text two") is None
+
+    def test_fresh_vectors_cache_and_replay_without_a_new_transport_call(self, tmp_path):
+        transport = FakeTransport(dim=2048)
+        inner = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "nvidia/nemotron-3-embed-1b:free",
+            transport=transport,
+        )
+        wrapped = embeddings.CachedEmbeddings(inner, embeddings.EmbedCache(tmp_path / "c.jsonl"))
+
+        first = wrapped.embed(["a", "b", "c"])
+        calls_after_first = len(transport.calls)
+
+        second = wrapped.embed(["a", "b", "c"])
+
+        assert second == first
+        assert len(transport.calls) == calls_after_first  # cache replay: ZERO new requests
+        assert wrapped.last_cache_hits == 3
+        assert wrapped.total_prompt_tokens == inner.total_prompt_tokens  # accounted upward
+
+    def test_partial_hits_keep_order_and_only_send_misses(self, tmp_path):
+        transport = FakeTransport(dim=2048)
+        inner = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1", "m", transport=transport
+        )
+        cache = embeddings.EmbedCache(tmp_path / "c.jsonl")
+        cache.put("m", "already paid", [9.9, 9.9])
+        wrapped = embeddings.CachedEmbeddings(inner, cache)
+
+        vectors = wrapped.embed(["already paid", "fresh one"])
+
+        assert vectors[0] == [9.9, 9.9]  # the cached vector, first position kept
+        assert len(vectors[1]) == 2048  # the fresh vector came back from the transport
+        # exactly one fresh text went out to the transport
+        assert transport.calls[0][1]["input"] == ["fresh one"]
+        assert wrapped.last_cache_hits == 1
+        assert len(vectors) == 2
+
+    def test_sparse_is_never_cached_always_recomputed(self, tmp_path):
+        class Delegate:
+            def __init__(self) -> None:
+                self.sparses = 0
+
+            def embed_sparse(self, texts):
+                self.sparses += 1
+                return [([1], [1.0]) for _ in texts]
+
+        delegate = Delegate()
+        wrapped = embeddings.CachedEmbeddings(
+            delegate, embeddings.EmbedCache(tmp_path / "c.jsonl")
+        )
+
+        wrapped.embed_sparse(["a", "b"])
+
+        assert delegate.sparses == 1  # the delegate ran, not a cache lookup
+
+    def test_config_with_cache_path_wraps_the_client(self, tmp_path, monkeypatch):
+        config = {"embeddings": {"base_url": "https://h/api/v1", "model": "m"}}
+        monkeypatch.chdir(tmp_path)  # never touch the repo's data dir
+        block = dict(config["embeddings"], cache_path=str(tmp_path / "c.jsonl"))
+        config = {"embeddings": block}
+
+        wrapped = embeddings.embeddings_from_config(config)
+        plain = embeddings.embeddings_from_config(
+            {"embeddings": {"base_url": "https://h/api/v1", "model": "m"}}
+        )
+
+        assert isinstance(wrapped, embeddings.CachedEmbeddings)
+        assert isinstance(plain, embeddings.EmbeddingClient)
+
+
 class TestCompositeEmbeddings:
     """The protocol object ingest consumes: dense + sparse behind one instance."""
 

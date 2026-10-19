@@ -21,6 +21,7 @@ embeddings: # positions only — the ACTIVE endpoint/model/dims come from config
   api_key_env: null
   batch_size: 16 # texts per embeddings request (TEI CPU: small steady batches)
   retries: 5 # 429 rate-limit retry attempts (hosted free tier rate-limits)
+  cache_path: null # set to a file path to store/replay dense vectors across runs
   tokenizer: null # chunking tokenizer spec; null = the embedding model name
   sparse: # client-side BM25 (fastembed) — served embeddings have no sparse route here
     model: Qdrant/bm25 # fastembed name; scores expect the collection IDF modifier

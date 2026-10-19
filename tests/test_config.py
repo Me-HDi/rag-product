@@ -32,6 +32,7 @@ def test_base_defaults_match_the_spec(tmp_path):
         "retries",
         "tokenizer",
         "sparse",
+        "cache_path",
     }
     assert config["embeddings"]["send_dimensions"] is False  # native-dims serving default
     assert int(config["embeddings"]["retries"]) > 0  # 429 backoff is configured

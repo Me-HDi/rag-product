@@ -38,7 +38,7 @@ from typing import Any
 
 from qdrant_client import models
 
-from rag_core import chunking, parsing
+from rag_core import chunking, embeddings, parsing
 from rag_core.interfaces import Chunk
 from rag_core.logging_setup import log_stage
 
@@ -366,7 +366,7 @@ def ingest_playlist(
         chunks = chunks_by_doc[doc_name]
         try:
             # hosted responses carry usage fields — sum the delta for cost accounting
-            dense_client = getattr(embedder, "dense", embedder)
+            dense_client = embeddings.dense_client(embedder)
             tokens_before = getattr(dense_client, "total_prompt_tokens", None)
             started_embed = time.perf_counter()
             dense_vectors = embedder.embed([chunk.text for chunk in chunks])
@@ -376,6 +376,7 @@ def ingest_playlist(
                 if tokens_before is not None
                 else None
             )
+            cache_hits = getattr(embedder, "last_cache_hits", None)
             log_stage(
                 "embed",
                 _ms(started_embed),
@@ -383,6 +384,7 @@ def ingest_playlist(
                 chunks=len(chunks),
                 dense=len(dense_vectors),
                 prompt_tokens=prompt_tokens,
+                cache_hits=cache_hits,
             )
             points = build_points(
                 chunks, dense_vectors=dense_vectors, sparse_vectors=sparse_vectors
