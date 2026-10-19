@@ -16,7 +16,11 @@ embeddings:
   # reduced-dims parameter (NVIDIA NIM support matrix: dims must be 2048 or absent);
   # the collection is sized by the config above and `probe_endpoint` asserts the
   # served vector length against it before any bootstrap.
-  batch_size: 64 # texts per embeddings request (free-tier friendly: ~160 requests for the corpus)
+  batch_size: 1024 # texts per embeddings request — PROBED against the live route
+  # (bge-m3-era plan assumed 64: at 64 the whole acceptance choreography would
+  # spend ~500 requests vs the 50/day free cap. 256→512→1024 all verified OK
+  # 2048-dim, ≤16s/batch — 1024 batches turn it into ~35 requests. Re-probe if the
+  # model/endpoint changes.)
   retries: 5 # 429 rate-limit retries with exponential backoff (free tier rate-limits)
   # The chunker's tokenizer: the model's own architecture (a Ministral-3-3B-derived
   # pruned backbone). Resolved from the model's own ungated HF release — the pure
