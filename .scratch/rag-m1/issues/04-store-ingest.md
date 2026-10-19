@@ -6,6 +6,12 @@
 
 **Status:** claimed
 
+## Comments
+
+### 19 Oct 2026 — paused by user ("stop now")
+
+Work halted mid-acceptance: all compute processes stopped at user request. State preserved on branch `feat/04-store-ingest` (commits through `325b892`/`6bc93cf` + earlier: adapter, ingest/alias commands, embed cache, per-Filing failure tolerance; 160 tests green, ruff clean). Acceptance (a) done (TEI healthy, bge-m3 1024d proven; Qdrant ready). Active route: OpenRouter `nvidia/nemotron-3-embed-1b:free`, native 2048-d, collection `docs_nvidia_nemotron_3_embed_1b_free_v1`; 3,525 points indexed (runs b + c partial). Parse cache: 17/20 Filings; 3 remain (JOHNSON_JOHNSON* pair, CVSHEALTH or BESTBUY subset — verify on resume). Free-tier quota (50 req/day; 429-capped; retry waits for the daily reset ~00:05 UTC) — remaining acceptance: c-tail → d shrink-deletion proof → e full-20 ingest + alias publish → f zero-request idempotent rerun (embed cache replays) → g payload spot-check → h alias trial. To resume: say "continue from 04"; do NOT delete `data/embed_cache.jsonl` or the parse cache.
+
 - [ ] `docker compose up` starts Qdrant and TEI; TEI serves the OpenAI-compatible embeddings route for the configured model with 1024 dimensions
 - [ ] ingest CLI ingests the full doc-selection list; a stored point's payload matches its Chunks (spot check)
 - [ ] a second ingest run provably creates no duplicate points (point count stable; acceptance criterion 1 of the milestone)
