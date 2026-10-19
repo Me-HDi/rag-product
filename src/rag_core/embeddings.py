@@ -123,12 +123,18 @@ class EndpointEmbeddings:
         return self.transport(self.route, payload)
 
     def _transport_with_retries(self, payload: dict) -> Any:
-        """One transport call, retrying ONLY 429 rate limits with backoff (2s, 4s, 8s...)."""
+        """One transport call, retrying ONLY burst 429 rate limits with backoff (2s, 4s, 8s...).
+
+        A 429 that announces a DAILY quota (its detail carries `per-day`) is not a
+        burst: retrying within seconds cannot ever succeed, so it is raised
+        immediately and the per-Filing failure path reports it.
+        """
         for attempt in range(self.retries + 1):
             try:
                 return self._post_once(payload)
             except TransportError as error:
-                if error.status != 429 or attempt >= self.retries:
+                daily = "per-day" in error.detail
+                if error.status != 429 or daily or attempt >= self.retries:
                     raise
                 self.sleeper(min(30.0, 2.0 ** (attempt + 1)))
         raise TransportError(429, "unreachable: retry loop exhausted")  # pragma: no cover

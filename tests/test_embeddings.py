@@ -213,6 +213,29 @@ class TestDenseEndpointEmbeddings:
         assert box.value.status == 402
         assert sleeps == []  # no retry: 402 is a dead end, not a rate limit
 
+    def test_daily_quota_429s_are_not_retried(self):
+        """A per-day quota 429 can only succeed after a reset — raise now, never sleep."""
+        sleeps: list[float] = []
+
+        def daily_limited(url: str, payload: dict) -> dict:
+            raise embeddings.TransportError(
+                429, '{"error": {"limit_source": "openrouter_free_tier_daily"}} 50 per-day'
+            )
+
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=daily_limited,
+            retries=5,
+            sleeper=sleeps.append,
+        )
+
+        with pytest.raises(embeddings.TransportError) as box:
+            adapter.embed(["x"])
+
+        assert box.value.status == 429
+        assert sleeps == []  # daily quota: retrying within seconds cannot succeed
+
 
 class TestEndpointProbe:
     def test_probe_reports_dims_usage_and_latency_for_a_correct_contract(self):

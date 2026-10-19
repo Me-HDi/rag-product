@@ -168,7 +168,13 @@ def upsert_points(
 
 
 def count_points(client: Any, collection: str) -> int:
-    """The exact stored point count of a collection — the idempotency proof's probe."""
+    """The exact stored point count of a collection — the idempotency proof's probe.
+
+    A collection that does not exist yet counts as 0: run records carry
+    `point_count_before` for FIRST runs too, and the bootstrap has not happened.
+    """
+    if not client.collection_exists(collection):
+        return 0
     return int(client.count(collection, exact=True).count)
 
 
@@ -352,40 +358,50 @@ def ingest_playlist(
         failures=report.failures,
     )
 
-    # -- embed (dense + sparse) and upsert, per Filing (batched by the embedder config)
+    # -- embed (dense + sparse) and upsert, per Filing (batched by the embedder config);
+    # an embed or upsert failure is recorded per Filing and the run continues —
+    # "one flaky Filing is a report, not a stop" holds for the embed stage too
+    # (free-tier quota exhaustion lands here; failures gate prune and alias)
     for doc_name, _ in parsed_filings:
         chunks = chunks_by_doc[doc_name]
-        # hosted responses carry usage fields — sum the delta for cost accounting
-        dense_client = getattr(embedder, "dense", embedder)
-        tokens_before = getattr(dense_client, "total_prompt_tokens", None)
-        started_embed = time.perf_counter()
-        dense_vectors = embedder.embed([chunk.text for chunk in chunks])
-        sparse_vectors = embedder.embed_sparse([chunk.text for chunk in chunks])
-        prompt_tokens = (
-            getattr(dense_client, "total_prompt_tokens", tokens_before) - tokens_before
-            if tokens_before is not None
-            else None
-        )
-        log_stage(
-            "embed",
-            _ms(started_embed),
-            doc_name=doc_name,
-            chunks=len(chunks),
-            dense=len(dense_vectors),
-            prompt_tokens=prompt_tokens,
-        )
-        points = build_points(chunks, dense_vectors=dense_vectors, sparse_vectors=sparse_vectors)
-        started_upsert = time.perf_counter()
-        written = upsert_points(client, collection, points, batch_size=upsert_batch_size)
-        report.upserted_points += written
-        report.chunk_count += len(chunks)
-        log_stage(
-            "upsert",
-            _ms(started_upsert),
-            doc_name=doc_name,
-            points=written,
-            collection=collection,
-        )
+        try:
+            # hosted responses carry usage fields — sum the delta for cost accounting
+            dense_client = getattr(embedder, "dense", embedder)
+            tokens_before = getattr(dense_client, "total_prompt_tokens", None)
+            started_embed = time.perf_counter()
+            dense_vectors = embedder.embed([chunk.text for chunk in chunks])
+            sparse_vectors = embedder.embed_sparse([chunk.text for chunk in chunks])
+            prompt_tokens = (
+                getattr(dense_client, "total_prompt_tokens", tokens_before) - tokens_before
+                if tokens_before is not None
+                else None
+            )
+            log_stage(
+                "embed",
+                _ms(started_embed),
+                doc_name=doc_name,
+                chunks=len(chunks),
+                dense=len(dense_vectors),
+                prompt_tokens=prompt_tokens,
+            )
+            points = build_points(
+                chunks, dense_vectors=dense_vectors, sparse_vectors=sparse_vectors
+            )
+            started_upsert = time.perf_counter()
+            written = upsert_points(client, collection, points, batch_size=upsert_batch_size)
+            report.upserted_points += written
+            report.chunk_count += len(chunks)
+            log_stage(
+                "upsert",
+                _ms(started_upsert),
+                doc_name=doc_name,
+                points=written,
+                collection=collection,
+            )
+        except Exception as error:
+            detail = f"{type(error).__name__}: {error}"
+            log_stage("embed", 0.0, doc_name=doc_name, error=detail)
+            report.failures.append(doc_name)
 
     # -- a full (or explicitly pruned), failure-free run: prune stale points first
     if (full_list or prune_stale) and not report.failures and parsed_filings:

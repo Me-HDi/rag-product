@@ -194,6 +194,22 @@ class TestEnsureCollection:
         assert sparse.modifier == qmodels.Modifier.NONE
 
 
+class TestCountPoints:
+    def test_a_missing_collection_counts_as_zero(self):
+        client = FakeClient()
+
+        assert ingest.count_points(client, "docs_missing_v1") == 0
+        assert client.count_calls == []  # no count call: the probe never 404s on first runs
+
+    def test_counts_the_stored_points_of_an_existing_collection(self):
+        client = FakeClient()
+        client.create_collection("docs_x_v1", vectors_config={}, sparse_vectors_config={})
+        client.upsert("docs_x_v1", points=[stand_in_points(unit_chunks())[0]])
+
+        assert ingest.count_points(client, "docs_x_v1") == 1
+        assert client.count_calls == [("docs_x_v1", True)]
+
+
 class TestBuildPoints:
     def test_points_carry_point_id_and_the_six_contractual_payload_fields(self):
         chunks = unit_chunks()
@@ -399,6 +415,31 @@ class TestIngestPlaylist:
         assert report.failures == ["DOC_B_2023_10K"]
         assert client.alias_ops == []  # NOT published over an incomplete corpus
         assert len(client.upserts) == 1  # the healthy Filing still went up
+
+    def test_embed_failure_fails_the_filing_and_others_still_ingest(self):
+        """The embed stage holds the same live: quota-ran-out does NOT kill the run."""
+        client = FakeClient()
+
+        class ExhaustedEmbedder:
+            def embed(self, texts):
+                raise RuntimeError("daily embeddings quota exhausted")
+
+            def embed_sparse(self, texts):  # BM25 is client-side and would still work
+                return []
+
+        report = ingest.ingest_playlist(
+            client,
+            ExhaustedEmbedder(),
+            ["UNIT_2023_10K", "DOC_B_2023_10K"],
+            embedding_model=EMBEDDING_MODEL,
+            dimensions=8,
+            full_list=True,
+            parse=lambda name, **_: unit_parsed_filing(name),
+        )
+
+        assert report.failures == ["UNIT_2023_10K", "DOC_B_2023_10K"]
+        assert client.upserts == []  # nothing upserted over a dead embedder
+        assert client.alias_ops == []  # and no alias over an incomplete corpus
 
 
 if __name__ == "__main__":
