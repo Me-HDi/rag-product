@@ -4,7 +4,12 @@
 
 **Blocked by:** 04 (indexed corpus to retrieve from), 01 (interfaces/seams — already satisfied in practice).
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+### 20 Oct 2026 — claimed (orchestrator)
+
+- User model overrides — both ids verified live on OpenRouter's catalog: **generation = `nvidia/nemotron-3.5-super-vl:free`** via OpenRouter (OpenAI-compatible chat; config-only swap per ADR-0001, replacing this ticket's NVIDIA-hosted default), and **ragas judge (ticket 08, wired into config now) = `minimax/minimax-m3.1-flash:free`**.
+- Quota discipline: free tier caps 50 free-model requests/day *aggregated across free models*; ~36 already spent today on ingest — live acceptance for this ticket is limited to ≤4 chat requests.
 
 - [ ] `pipeline.answer(question, config)` is exported and runnable as a plain callable (possible spec contract for future API wrap)
 - [ ] ask CLI returns a cited answer on a real Question; citations map to the numbered sources mechanically
