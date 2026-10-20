@@ -4,18 +4,21 @@
 
 **Blocked by:** 04 (indexed corpus to retrieve from), 01 (interfaces/seams — already satisfied in practice).
 
-**Status:** claimed
+**Status:** resolved
 
-### 20 Oct 2026 — claimed (orchestrator)
+### 20 Oct 2026 — Resolution
 
-- User model overrides — both ids verified live on OpenRouter's catalog: **generation = `nvidia/nemotron-3.5-super-vl:free`** via OpenRouter (OpenAI-compatible chat; config-only swap per ADR-0001, replacing this ticket's NVIDIA-hosted default), and **ragas judge (ticket 08, wired into config now) = `minimax/minimax-m3.1-flash:free`**.
-- Quota discipline: free tier caps 50 free-model requests/day *aggregated across free models*; ~36 already spent today on ingest — live acceptance for this ticket is limited to ≤4 chat requests.
+Branch `feat/06-retrieval-answering`, merged to `milestone-1` (merge `11f915a`, code through `7b6d92f`). Built: `rag_core/llm.py` (`EndpointLLM`: OpenAI-compatible chat over OpenRouter, temperature 0 pinned, 429 exponential backoff — daily-quota 429s correctly never retried), `prompts.py` (numbered sources, mechanical `[n]`→rank citations via `citations()`, shared `INSUFFICIENCY_STATEMENT` used by both builder and detector, units+calculation rule, English), `retrieval.py` (`QdrantRetriever`: dense = one `query_points` on the `dense` named vector; hybrid = dense+sparse prefetch fused with `RrfQuery`, config `rrf_k`, reads through `store.alias` = `docs_active`), `reranker.py` (TEI-shaped `/rerank` client, `reranker.enabled` default **false**, --rerank forces the gate live), `pipeline.py` (`answer()` plain callable, `Answer` dataclass with timings, zero-sources → deterministic insufficiency without a request), `apps.cli ask` (--mode/--top-k/--rerank/--show-chunks, `last_answer.json`), judge config `minimax/minimax-m3.1-flash:free` (for 08), `configs/secrets.example.yaml` added.
 
-- [ ] `pipeline.answer(question, config)` is exported and runnable as a plain callable (possible spec contract for future API wrap)
-- [ ] ask CLI returns a cited answer on a real Question; citations map to the numbered sources mechanically
-- [ ] `--show-chunks` prints every retrieved Chunk with rank, score, doc_name, served page, and a text snippet; `--mode dense|hybrid`, `--top-k`, `--rerank` all function
-- [ ] prompt enforces: numbered sources only, [n] citations, units + brief calculation for numeric Questions, insufficiency statement, English
-- [ ] temperature pinned at 0; rate-limit responses trigger configured retry/backoff instead of crashes
-- [ ] per-stage JSONL logs carry stage latency and retrieved doc/page ids
-- [ ] seam tests green on interface fakes: prompt assembly, citation mapping, insufficiency path, reranker gating by config, dense/hybrid mode switch
-- [ ] Spec: spec.md (this directory) — sections Implementation Decisions (generation/prompt), Testing Decisions (the seam)
+Live acceptance evidence (results/ask/): user-named models — generation `nvidia/nemotron-3.5-super-vl:free`. **Cited answer live**: "What industry does AMCOR primarily operate in?" (financebench_id_01148) → answer citing **[6]** = rank 6, AMCOR_2023_10K served p30 ("Amcor is a global leader in developing and producing responsible packaging..."), `insufficient: false, citations: 1` (top-8 dense) — mechanical [n]→rank mapping live-proven, not just seam-proven. **Insufficiency escape live ×3** (AMCOR quick-ratio dense+hybrid, industry at top-4) — correct refusals when evidence isn't retrieved. Per-stage JSONL logs live (retrieve/generate/ask, doc/page ids). Hybrid RRF live (fusion-scaled scores; note: it pulled other filings' chunks into ranks 2-3 for an AMCOR question — a signal for 07's mode comparison). Deviations: 2 of 4 agent-side chat attempts hit upstream **502**s (NVIDIA completion failures) — non-429s are not retried per spec letter (future decision for 08's 74-question eval); live asks used per-call top-k 3/4/8 (all wired, config default stays 8).
+
+Quota spend today (aggregated free tier, 50/day): ~44 — ingest acceptance 36, probes/live asks ~8. Embedding calls only for genuinely-new question texts (cached thereafter). Tests **170 → 258** (+88, all offline fakes), ruff clean. Ticket 07 (eval) is quota-blocked at 74 Questions × ≥2 modes ≈ 148+ requests — needs the 10-credit unlock (1000/day) or a staged multi-day run.
+
+- [x] `pipeline.answer(question, config)` is exported and runnable as a plain callable (possible spec contract for future API wrap)
+- [x] ask CLI returns a cited answer on a real Question; citations map to the numbered sources mechanically
+- [x] `--show-chunks` prints every retrieved Chunk with rank, score, doc_name, served page, and a text snippet; `--mode dense|hybrid`, `--top-k`, `--rerank` all function
+- [x] prompt enforces: numbered sources only, [n] citations, units + brief calculation for numeric Questions, insufficiency statement, English
+- [x] temperature pinned at 0; rate-limit responses trigger configured retry/backoff instead of crashes
+- [x] per-stage JSONL logs carry stage latency and retrieved doc/page ids
+- [x] seam tests green on interface fakes: prompt assembly, citation mapping, insufficiency path, reranker gating by config, dense/hybrid mode switch
+- [x] Spec: spec.md (this directory) — sections Implementation Decisions (generation/prompt), Testing Decisions (the seam)
