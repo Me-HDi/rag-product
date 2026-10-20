@@ -20,7 +20,11 @@ def test_base_defaults_match_the_spec(tmp_path):
         "api_key_env",
         "temperature",
         "retries",
+        "timeout",
     }
+    assert config["serving"]["llm"]["temperature"] == 0  # PINNED: sampling never varies runs
+    assert config["serving"]["llm"]["timeout"] == 60  # per-request endpoint budget
+
     assert set(config["embeddings"]) == {
         "provider",
         "base_url",
@@ -42,7 +46,10 @@ def test_base_defaults_match_the_spec(tmp_path):
     assert config["store"]["alias"] == "docs_active"
     assert set(config["retrieval"]) == {"top_k", "prefetch_multiplier", "rrf_k"}
     assert config["retrieval"]["top_k"] == 8  # spec default
+    assert config["retrieval"]["rrf_k"] == 60  # the RRF fusion k for hybrid mode
+    assert set(config["reranker"]) == {"enabled", "base_url", "model", "timeout"}
     assert config["reranker"]["enabled"] is False  # off by default
+    assert config["eval"]["judge_llm"]["temperature"] == 0  # the judge block pins 0 too
     assert set(config["eval"]) >= {"judge_llm", "embeddings", "limit"}
     assert config["gold_page_offset"] == 1
     assert config["numeric_tolerance"] == 0.01
@@ -52,7 +59,8 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     """configs/default.yaml IS the active named config: a hosted free-tier embeddings block."""
     from rag_core.config import load_config
 
-    embeddings_block = load_config("default")["embeddings"]
+    config = load_config("default")
+    embeddings_block = config["embeddings"]
 
     assert embeddings_block["base_url"] == "https://openrouter.ai/api/v1"
     assert embeddings_block["model"] == "nvidia/nemotron-3-embed-1b:free"
@@ -66,6 +74,20 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     assert ingest.collection_for_model(str(embeddings_block["model"])) == (
         "docs_nvidia_nemotron_3_embed_1b_free_v1"
     )
+
+    # ticket 06 surface on the SAME active config
+    serving = config["serving"]["llm"]
+    assert serving["base_url"] == "https://openrouter.ai/api/v1"
+    assert serving["model"] == "nvidia/nemotron-3.5-super-vl:free"  # user-verified live
+    assert serving["temperature"] == 0  # PINNED
+    assert isinstance(serving["api_key"], str) and serving["api_key"]  # secrets carry the key
+    judge = config["eval"]["judge_llm"]  # ticket 08's block, wired into config now
+    assert judge["base_url"] == "https://openrouter.ai/api/v1"
+    assert judge["model"] == "minimax/minimax-m3.1-flash:free"
+    assert isinstance(judge["api_key"], str) and judge["api_key"]
+    reranker_block = config["reranker"]  # implemented but OFF by default
+    assert reranker_block["base_url"] == "http://localhost:8081"  # local TEI position
+    assert reranker_block["enabled"] is False
 
 
 def test_overlay_wins_over_nested_base_keys(tmp_path):
