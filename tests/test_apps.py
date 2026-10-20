@@ -400,6 +400,38 @@ def test_cli_help_lists_ask():
     assert "ask" in result.stdout
 
 
+def test_cli_ask_help_advertises_the_ticket_flags():
+    result = run("apps.cli", "ask", "--help")
+
+    assert result.returncode == 0
+    assert "--mode" in result.stdout
+    assert "--top-k" in result.stdout
+    assert "--rerank" in result.stdout
+    assert "--show-chunks" in result.stdout
+
+
+def test_cli_ask_argv_defaults():
+    from apps.cli.__main__ import build_parser
+
+    args = build_parser().parse_args(["ask", "What is the FY2023 quick ratio?"])
+
+    assert args.question == "What is the FY2023 quick ratio?"
+    assert args.config == "default"
+    assert args.mode == "dense"  # the ticket's default mode
+    assert args.top_k is None  # config decides
+    assert args.rerank is False  # OFF by default
+    assert args.show_chunks is False
+
+
+def test_cli_ask_argv_mode_hybrid_and_top_k():
+    from apps.cli.__main__ import build_parser
+
+    args = build_parser().parse_args(["ask", "q", "--mode", "hybrid", "--top-k", "5"])
+
+    assert args.mode == "hybrid"
+    assert args.top_k == 5
+
+
 def test_eval_run_help_parses():
     result = run("apps.eval", "run", "--help")
 
@@ -552,3 +584,142 @@ def test_worker_digest_help_and_argv_defaults():
     assert args.config == "default"
     assert args.sample_size == 10
     assert args.results_dir == "results/page-offset"
+
+
+CANNED_ANSWER_PIPELINE = {
+    "question": "What is AMCOR's FY2023 quick ratio?",
+    "answer": "The FY2023 quick ratio is 0.69 times [1], up from 0.67 times in FY2022 [2].",
+    "insufficient": False,
+    "citations": [
+        {"n": 1, "doc_name": "AMCOR_2023_10K", "page": 57, "chunk_hash": "hash-a"},
+        {"n": 2, "doc_name": "AMCOR_2023_10K", "page": 58, "chunk_hash": "hash-b"},
+    ],
+    "sources": [
+        {
+            "rank": 1,
+            "score": 0.81,
+            "doc_name": "AMCOR_2023_10K",
+            "page": 57,
+            "section_path": ["Item 8", "Statements"],
+            "chunk_hash": "hash-a",
+            "text": "Quick ratio numerator: current assets 8,517 minus inventories 6,076.",
+        },
+        {
+            "rank": 2,
+            "score": 0.74,
+            "doc_name": "AMCOR_2023_10K",
+            "page": 58,
+            "section_path": ["Item 8"],
+            "chunk_hash": "hash-b",
+            "text": "Current liabilities 3,530 at FY2023 close.",
+        },
+    ],
+    "mode": "dense",
+    "top_k": 8,
+    "reranked": False,
+    "config": "default",
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "timings": {"retrieve_ms": 20.0, "rerank_ms": None, "generate_ms": 900.0},
+}
+
+
+def test_cli_ask_run_prints_answer_and_writes_last_answer(tmp_path, monkeypatch, capsys):
+    """run_ask over the pipeline seam: artifact written, answer printed, chunk lines shown."""
+    import argparse
+    import json
+
+    from apps.cli import __main__ as cli
+    from rag_core.logging_setup import configure_run_logging
+
+    answer_obj = pipeline_answer_from_record(CANNED_ANSWER_PIPELINE)
+    monkeypatch.setattr(cli, "ASK_RESULTS_DIR", tmp_path / "results" / "ask")
+    monkeypatch.setattr(cli.pipeline, "answer", lambda *_, **__: answer_obj)
+
+    cli.run_ask(
+        argparse.Namespace(
+            question=CANNED_ANSWER_PIPELINE["question"],
+            config="default",
+            mode="dense",
+            top_k=None,
+            rerank=False,
+            show_chunks=True,
+        )
+    )
+    configure_run_logging(None)
+
+    printed = capsys.readouterr().out
+    assert CANNED_ANSWER_PIPELINE["answer"] in printed  # the answer leads the output
+    # --show-chunks lines: rank, score, doc_name, served page, snippet
+    chunk_lines = [line for line in printed.splitlines() if line.startswith("[ 1]")]
+    assert len(chunk_lines) == 1
+    assert "0.8100" in chunk_lines[0]
+    assert "AMCOR_2023_10K" in chunk_lines[0] and "p57" in chunk_lines[0]
+    assert "Quick ratio numerator" in chunk_lines[0]
+
+    artifact = json.loads(
+        (tmp_path / "results" / "ask" / "last_answer.json").read_text(encoding="utf-8")
+    )
+    assert artifact["question"] == CANNED_ANSWER_PIPELINE["question"]
+    assert artifact["answer"] == CANNED_ANSWER_PIPELINE["answer"]
+    assert artifact["citations"] == CANNED_ANSWER_PIPELINE["citations"]
+    assert artifact["sources"][0]["rank"] == 1
+    assert artifact["timings"]["generate_ms"] == 900.0
+
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "results" / "ask" / "stage_logs.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    ask_record = next(record for record in records if record["stage"] == "ask")
+    assert ask_record["config"] == "default"
+    assert ask_record["mode"] == "dense"
+    assert ask_record["citations"] == 2
+
+
+def test_cli_ask_run_passes_the_rerank_force_through_to_the_pipeline(
+    tmp_path, monkeypatch, capsys
+):
+    """--rerank reaches pipeline.answer as the force; the config-off flag alone stays None."""
+    import argparse
+
+    from apps.cli import __main__ as cli
+    from rag_core.logging_setup import configure_run_logging
+
+    seen_kwargs = {}
+    answer_obj = pipeline_answer_from_record(CANNED_ANSWER_PIPELINE)
+
+    def recording_answer(question, config, **kwargs):
+        seen_kwargs["question"] = question
+        seen_kwargs["kwargs"] = kwargs
+        return answer_obj
+
+    monkeypatch.setattr(cli, "ASK_RESULTS_DIR", tmp_path / "results" / "ask")
+    monkeypatch.setattr(cli.pipeline, "answer", recording_answer)
+    cli.run_ask(
+        argparse.Namespace(
+            question="q", config="default", mode="hybrid", top_k=3, rerank=True, show_chunks=False
+        )
+    )
+    configure_run_logging(None)
+
+    assert seen_kwargs["question"] == "q"
+    assert seen_kwargs["kwargs"] == {"mode": "hybrid", "top_k": 3, "rerank": True}
+
+
+def pipeline_answer_from_record(record):
+    from rag_core.pipeline import Answer
+
+    return Answer(
+        question=record["question"],
+        answer=record["answer"],
+        insufficient=record["insufficient"],
+        citations=record["citations"],
+        sources=record["sources"],
+        mode=record["mode"],
+        top_k=record["top_k"],
+        reranked=record["reranked"],
+        config=record["config"],
+        model=record["model"],
+        timings=record["timings"],
+    )
