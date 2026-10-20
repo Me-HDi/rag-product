@@ -411,3 +411,4 @@
 {"stage":"alias_control","latency_ms":61.189200000171695,"alias":"docs_active","previous":"docs_nvidia_nemotron_3_embed_1b_free_v1","target":"docs_alias_trial_v1","changed":true,"config":"default"}
 {"stage":"alias","latency_ms":50.40809999991325,"alias":"docs_active","collection":"docs_nvidia_nemotron_3_embed_1b_free_v1","previous":"docs_alias_trial_v1","changed":true}
 {"stage":"alias_control","latency_ms":59.474499999851105,"alias":"docs_active","previous":"docs_alias_trial_v1","target":"docs_nvidia_nemotron_3_embed_1b_free_v1","changed":true,"config":"default"}
+{"stage":"alias_control","latency_ms":10.22400000010748,"alias":"docs_active","previous":"docs_nvidia_nemotron_3_embed_1b_free_v1","target":"docs_nvidia_nemotron_3_embed_1b_free_v1","changed":false,"config":"default"}
