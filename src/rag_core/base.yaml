@@ -3,13 +3,14 @@
 # Secrets never live in config: only `api_key_env` environment-variable names.
 # Concrete endpoints/models are wired by later tickets — positions only here.
 serving:
-  llm:
+  llm: # chat answering (ticket 06): OpenAI-compatible chat/completions, config-driven
     provider: openai # OpenAI-compatible protocol; the endpoint comes from config/env
     base_url: null
     model: null
     api_key_env: null
-    temperature: 0
-    retries: 3
+    temperature: 0 # PINNED (spec): the adapter sends 0 regardless of any overlay value
+    retries: 3 # 429 rate-limit retry attempts (free-tier hosting rate-limits)
+    timeout: 60 # seconds per chat request (endpoint response budget)
 embeddings: # positions only — the ACTIVE endpoint/model/dims come from configs/default.yaml
   provider: openai
   base_url: http://localhost:8081 # local TEI (docker compose `tei`): the local fallback
@@ -34,21 +35,25 @@ retrieval:
   top_k: 8
   prefetch_multiplier: 4
   rrf_k: 60
-reranker:
-  enabled: false
+reranker: # the TEI-shaped POST /rerank client — implemented, OFF by default (spec)
+  enabled: false # reranking never quietly enters the baseline; a CLI --rerank forces one call
+  base_url: http://localhost:8081 # a TEI serving a RERANKER model (compose position, commented)
+  model: BAAI/bge-reranker-v2-m3 # the TEI image must boot this model; /rerank sends no model key
+  timeout: 60 # seconds per rerank request
 parsing: # local Docling pipeline options — non-provider knobs live in config too (ADR-0001)
   ocr: false # born-digital SEC filings: the embedded text layer is exact; OCR adds hours, not text
   table_mode: accurate # TableFormer mode: tables carry the benchmark's gold numbers
   num_threads: 12 # logical cores (os.cpu_count()) on the authoring box; parse is CPU-bound and
     # takes them all — mirrors the ParsingKnobs default (os.cpu_count()); overlay per machine
 eval:
-  judge_llm:
+  judge_llm: # ragas judge: its OWN endpoint block, never tied to serving.llm (spec)
     provider: openai
     base_url: null
     model: null
     api_key_env: null
-    temperature: 0
-    retries: 3
+    temperature: 0 # PINNED: judging needs determinism like answering does
+    retries: 3 # 429 rate-limit retry attempts
+    timeout: 60 # seconds per judge request
   embeddings: # present but unused by the chosen ragas metrics this milestone
     provider: openai
     base_url: null

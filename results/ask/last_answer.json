@@ -1,0 +1,113 @@
+{
+  "question": "What industry does AMCOR primarily operate in?",
+  "answer": "AMCOR primarily operates in the packaging industry — specifically, developing and producing responsible packaging (flexible and rigid packaging, specialty cartons, closures, and services) for food, beverage, pharmaceutical, medical, home and personal care, and other products [6].",
+  "insufficient": false,
+  "citations": [
+    {
+      "n": 6,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 30,
+      "chunk_hash": "54e7e80bd627fcf0336bc505fa3168e6c2e448b646037ad5d29d2d370eefcd90"
+    }
+  ],
+  "sources": [
+    {
+      "rank": 1,
+      "score": 0.45917287,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 48,
+      "section_path": [
+        "Report of Independent Registered Public Accounting Firm"
+      ],
+      "chunk_hash": "4e0140e0698cc48e25c9dafd52b872f5e2d947eaecb7adb07953068ce3b9257d",
+      "text": "To the Board of Directors and Shareholders of Amcor plc"
+    },
+    {
+      "rank": 2,
+      "score": 0.4276737,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 13,
+      "section_path": [
+        "Information about our Executive Officers"
+      ],
+      "chunk_hash": "1bdf83899449b4d3c0a8fb7abb9c01dd4155b8d21e15c4a83b30df08225e5e05",
+      "text": "The following sets forth the name, age, and business experience for at least the last five years of our executive officers. Unless otherwise indicated, positions shown are with Amcor."
+    },
+    {
+      "rank": 3,
+      "score": 0.40903324,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 119,
+      "section_path": [
+        "No Preemptive Rights"
+      ],
+      "chunk_hash": "f4693b617970a6716f3110ab9fc4e014fe3f592b76eb6da0701ab5576c5bc86d",
+      "text": "Amcor shareholders do not have preemptive rights to acquire newly issued ordinary shares."
+    },
+    {
+      "rank": 4,
+      "score": 0.37629545,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 152,
+      "section_path": [
+        "LIST OF GUARANTORS AND SUBSIDIARY ISSUERS OF GUARANTEED SECURITIES AS OF JUNE 30, 2023"
+      ],
+      "chunk_hash": "b499fe63e3b3a861e064c48ef205b55176e0a97f2e55b8db0653943b9a6e6f70",
+      "text": "Amcor plc, Jurisdiction of Incorporation = Jersey. Amcor UK Finance plc, Jurisdiction of Incorporation = United Kingdom. Amcor Pty Ltd, Jurisdiction of Incorporation = Australia. Amcor Flexibles North America, Inc., Jurisdiction of Incorporation = United States of America"
+    },
+    {
+      "rank": 5,
+      "score": 0.3668377,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 122,
+      "section_path": [
+        "Vacancies"
+      ],
+      "chunk_hash": "d7533ed6df1530bb3d30e819b4139ed285c93358dc440cc24da861b33adc02d7",
+      "text": "The Articles of Association provide that any vacancy occurring on the Amcor board (whether caused by increase in size of the Amcor board, or by death, disability, resignation, removal, or otherwise) shall only be filled by a majority of the Amcor board then in office, even though fewer than a quorum.\nAny directors appointed by the Amcor board to fill a vacancy will hold office until the next annual general meeting following his or her appointment."
+    },
+    {
+      "rank": 6,
+      "score": 0.3525012,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 30,
+      "section_path": [
+        "Overview"
+      ],
+      "chunk_hash": "54e7e80bd627fcf0336bc505fa3168e6c2e448b646037ad5d29d2d370eefcd90",
+      "text": "Amcor is a global leader in developing and producing responsible packaging for food, beverage, pharmaceutical, medical, home and personalcare, and other products. We work with leading companies around the world to protect their products and the people who rely on them, differentiate brands, and improve supply chains through a range of flexible and rigid packaging, specialty cartons, closures, and services. We are focused on making packaging that is increasingly light-weighted, recyclable and reusable, and made using an increasing amount of recycled content. During fiscal year 2023, Amcor generated $14.7 billion in sales from operations that spanned 218 locations in over 40 countries."
+    },
+    {
+      "rank": 7,
+      "score": 0.349324,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 118,
+      "section_path": [
+        "Organizational Documents; Governing Law"
+      ],
+      "chunk_hash": "180a74a342b1630334eac4cedd2211148333af4f3145b8787b158fd6c55d8441",
+      "text": "The rights of Amcor shareholders are governed by, among other things, our Articles of Association and the laws of Jersey, Channel Islands, including the Jersey Companies Law."
+    },
+    {
+      "rank": 8,
+      "score": 0.34120908,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 121,
+      "section_path": [
+        "Election of Directors"
+      ],
+      "chunk_hash": "32d5347b20ffd1ac06220d432436761d8dca7a1ccd3ffed1fd459a6d63ed939d",
+      "text": "Amcor directors are appointed by Amcor's board of directors and shall hold office until the next annual general meeting following such appointment. Under the Articles of Association, all directors are subject to annual re-election by shareholders. Directors will hold office until the conclusion of the next annual general meeting following his or her appointment, unless such director is re-elected at the general meeting.\nWhere the number of persons validly proposed for election or re-election as a director is greater than the number of directors to be elected, the persons receiving the most votes (up to the number of directors to be elected) will be elected as directors and an absolute majority of votes cast will not be a pre-requisite to the election of such directors."
+    }
+  ],
+  "mode": "dense",
+  "top_k": 8,
+  "reranked": false,
+  "config": "default",
+  "model": "nvidia/nemotron-3.5-super-vl:free",
+  "timings": {
+    "retrieve_ms": 6815.72210000013,
+    "rerank_ms": null,
+    "generate_ms": 2377.902299998823
+  }
+}

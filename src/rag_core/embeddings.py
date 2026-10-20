@@ -48,13 +48,17 @@ class TransportError(RuntimeError):
     """A transport-level HTTP failure, carrying the status code for retry decisions."""
 
     def __init__(self, status: int, detail: str) -> None:
-        super().__init__(f"embeddings request failed [{status}]: {detail}")
+        super().__init__(f"HTTP request failed [{status}]: {detail}")
         self.status = status
         self.detail = detail
 
 
-def urllib_transport(api_key: str | None = None) -> Transport:
-    """The production transport: plain urllib POST, JSON both ways, optional bearer."""
+def urllib_transport(api_key: str | None = None, *, timeout: float | None = None) -> Transport:
+    """The production transport: plain urllib POST, JSON both ways, optional bearer.
+
+    `timeout` (seconds) bounds the wait for the response body on the socket —
+    the chat adapter passes its configured endpoint budget here.
+    """
 
     def post(url: str, payload: dict) -> Any:
         headers = {"Content-Type": "application/json"}
@@ -64,7 +68,7 @@ def urllib_transport(api_key: str | None = None) -> Transport:
             url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
         )
         try:
-            with urllib.request.urlopen(request) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]

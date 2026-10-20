@@ -38,3 +38,23 @@ embeddings:
   sparse: # client-side BM25 (fastembed) — hosted endpoints serve no sparse route
     model: Qdrant/bm25
     requires_idf: true
+serving:
+  llm: # answering (ticket 06): OpenAI-compatible chat over OpenRouter, user-verified model.
+  # Per ADR-0001 the provider swap is a config edit — provider stays the OpenAI-compatible
+  # protocol; base_url/model/name are the only positions that move.
+    base_url: https://openrouter.ai/api/v1
+    model: nvidia/nemotron-3.5-super-vl:free # user-verified live on OpenRouter's catalog
+    temperature: 0 # kept for visibility; the adapter PINS 0 regardless of any overlay value
+    retries: 3 # 429 rate-limit retries with exponential backoff (free tier rate-limits)
+    timeout: 60 # seconds per chat request
+    # api_key comes LAST from the git-ignored configs/secrets.yaml (serving.llm.api_key) —
+    # the secrets.example.yaml template documents the shape; values are never committed.
+eval:
+  judge_llm: # ragas judge (ticket 08's consumer): its OWN block, never tied to serving.llm.
+  # User-verified live on OpenRouter's catalog; free-tier daily quota is SHARED across free
+  # models (the same 50/day pool both blocks draw from on run days).
+    base_url: https://openrouter.ai/api/v1
+    model: minimax/minimax-m3.1-flash:free
+    temperature: 0
+    retries: 3
+    timeout: 60

@@ -1,0 +1,51 @@
+{
+  "question": "Has AMCOR's quick ratio improved or declined between FY2023 and FY2022? If the quick ratio is not something that a financial analyst would ask about a company like this, then state that and explain why.",
+  "answer": "The sources do not contain sufficient information to answer this question.",
+  "insufficient": true,
+  "citations": [],
+  "sources": [
+    {
+      "rank": 1,
+      "score": 0.016666668,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 32,
+      "section_path": [
+        "Consolidated Results of Operations"
+      ],
+      "chunk_hash": "ccdee73d5508147fcba81d61bc266efa3d2924bd935ebd9d8c454b2593f2e795",
+      "text": "Net sales, 2023 = $ 14,694. Net sales, 2022 = $ 14,544. Operating income, 2023 = 1,508. Operating income, 2022 = 1,239. Operating income as a percentage of net sales, 2023 = 10.3 %. Operating income as a percentage of net sales, 2022 = 8.5 %. Net income attributable to Amcor plc, 2023 = $ 1,048. Net income attributable to Amcor plc, 2022 = $ 805. Diluted Earnings Per Share, 2023 = $ 0.705. Diluted Earnings Per Share, 2022 = $ 0.529\nNet sales increased by $150 million, or 1%, in fiscal year 2023, compared to fiscal year 2022. Excluding the pass-through of raw material costs of $776 million, negative currency impacts of $426 million, and the negative impact of disposed and ceased operations of $207 million, the remaining variation in net sales for the fiscal year 2023 was an increase of $7 million, or 0%, reflecting price/mix benefits of 3% and unfavorable volumes of (3%).\nNet income attributable to Amcor plc increased by $243 million, or 30%, in fiscal year 2023, compared to fiscal year 2022, mainly as a result of a pre-tax net gain of $215 million on the disposal of the Russian business in fiscal year 2023, decreased restructuring, impairment, and other related activities, net of $123 million, and a decrease in income tax expense of $107 million, partially offset by a decrease in gross profit of $95 million and an increase in net interest expense of $124 million."
+    },
+    {
+      "rank": 2,
+      "score": 0.016666668,
+      "doc_name": "BESTBUY_2023_10K",
+      "page": 18,
+      "section_path": [
+        "Failure to meet any financial performance guidance or other forward-looking statements we may provide to the public could result in a decline in our stock price."
+      ],
+      "chunk_hash": "1da914a63ef9e8d4c5e4af7fd3e7f48448910252bebd71c755ce21cad8e9fce8",
+      "text": "We may provide public guidance on our expected financial results or other forward-looking information for future periods. When we provide guidance, we believe that this guidance provides investors and analysts with a better understanding of management's expectations for the future and is useful to our existing and potential shareholders, but such guidance is comprised of forward-looking statements subject to the risks and uncertainties described in this report and in our other public filings and public statements. Our actual results may not be in line with guidance we have provided. We may not be able to accurately forecast our growth rate and profit margins. We base our expense levels and investment plans on sales estimates. A significant portion of our expenses and investments are fixed, and we may not be able to adjust our spending quickly enough if our sales are less than expected. Our revenue growth may not be sustainable and our percentage growth rates may decrease. Our revenue and operating profit growth depend on the continued growth of demand for the products and services offered by us, and our business is affected by general economic and business conditions worldwide. If our financial results for a particular period do not meet any guidance we provide or the expectations of market participants, or if we reduce any guidance for future periods, the market price of our common stock may decline."
+    },
+    {
+      "rank": 3,
+      "score": 0.016393442,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 29,
+      "section_path": [
+        "Two Year Review of Results"
+      ],
+      "chunk_hash": "7d206b6bac95d902b923b4d0369ae899798ccac4cdc806261a0e526dc9aba480",
+      "text": "\n non-operating income, net, 2022.100.0 % = 0.1. Income before income taxes, 2023.$ 14,694 = 1,251. Income before income taxes, 2023.100.0 % = 8.5. Income before income taxes, 2022.$ 14,544 = 1,115. Income before income taxes, 2022.100.0 % = 7.7. Income tax expense, 2023.$ 14,694 = (193). Income tax expense, 2023.100.0 % = (1.3). Income tax expense, 2022.$ 14,544 = (300). Income tax expense, 2022.100.0 % = (2.1). Net income, 2023.$ 14,694 = $ 1,058. Net income, 2023.100.0 % = 7.2 %. Net income, 2022.$ 14,544 = $ 815. Net income, 2022.100.0 % = 5.6 %. Net income attributable to non-controlling interests, 2023.$ 14,694 = (10). Net income attributable to non-controlling interests, 2023.100.0 % = (0.1). Net income attributable to non-controlling interests, 2022.$ 14,544 = (10). Net income attributable to non-controlling interests, 2022.100.0 % = (0.1). Net income attributable to Amcor plc, 2023.$ 14,694 = $ 1,048. Net income attributable to Amcor plc, 2023.100.0 % = 7.1 %. Net income attributable to Amcor plc, 2022.$ 14,544 = $ 805. Net income attributable to Amcor plc,"
+    }
+  ],
+  "mode": "hybrid",
+  "top_k": 3,
+  "reranked": false,
+  "config": "default",
+  "model": "nvidia/nemotron-3.5-super-vl:free",
+  "timings": {
+    "retrieve_ms": 6902.63270000105,
+    "rerank_ms": null,
+    "generate_ms": 3183.2887000000483
+  }
+}
