@@ -53,6 +53,22 @@ class TransportError(RuntimeError):
         self.detail = detail
 
 
+# ONE retry policy for BOTH adapters (embeddings, chat) — ADR-0002. Retried:
+# BURST 429 rate limits plus transient upstream failures a fresh identical
+# request can plausibly survive (the 408/425 timeout classes and the 5xx
+# flicker; observed live: OpenRouter→NVIDIA "Failed to generate completions"
+# 502s killing generation attempts mid-run). Fatal (raised immediately):
+# client errors, and the DAILY-quota 429 (its detail carries `per-day` —
+# retrying within seconds can never succeed and would burn the day's budget).
+TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+
+def should_retry(error: TransportError, attempt: int, retries: int) -> bool:
+    """Whether one transport error is retried with exponential backoff (ADR-0002)."""
+    daily = "per-day" in error.detail  # daily-quota 429: only a reset can help
+    return error.status in TRANSIENT_STATUSES and not daily and attempt < retries
+
+
 def urllib_transport(api_key: str | None = None, *, timeout: float | None = None) -> Transport:
     """The production transport: plain urllib POST, JSON both ways, optional bearer.
 
@@ -129,21 +145,22 @@ class EndpointEmbeddings:
         return self.transport(self.route, payload)
 
     def _transport_with_retries(self, payload: dict) -> Any:
-        """One transport call, retrying ONLY burst 429 rate limits with backoff (2s, 4s, 8s...).
+        """One transport call, retried per the ADR-0002 policy (backoff 2s, 4s, 8s...).
 
-        A 429 that announces a DAILY quota (its detail carries `per-day`) is not a
-        burst: retrying within seconds cannot ever succeed, so it is raised
-        immediately and the per-Filing failure path reports it.
+        Burst 429 rate limits AND transient upstream failures (the 5xx flicker)
+        retry with exponential backoff on the config's shared `retries` budget.
+        A 429 that announces a DAILY quota (its detail carries `per-day`) is
+        not transient: retrying within seconds cannot ever succeed, so it is
+        raised immediately and the per-Filing failure path reports it.
         """
         for attempt in range(self.retries + 1):
             try:
                 return self._post_once(payload)
             except TransportError as error:
-                daily = "per-day" in error.detail
-                if error.status != 429 or daily or attempt >= self.retries:
+                if not should_retry(error, attempt, self.retries):
                     raise
                 self.sleeper(min(30.0, 2.0 ** (attempt + 1)))
-        raise TransportError(429, "unreachable: retry loop exhausted")  # pragma: no cover
+        raise TransportError(0, "unreachable: retry loop exhausted")  # pragma: no cover
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed texts in batches; return one dense vector per text, input order kept."""

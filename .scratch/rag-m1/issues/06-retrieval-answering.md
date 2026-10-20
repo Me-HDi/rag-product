@@ -14,6 +14,8 @@ Live acceptance evidence (results/ask/): user-named models — generation `nvidi
 
 Quota spend today (aggregated free tier, 50/day): ~44 — ingest acceptance 36, probes/live asks ~8. Embedding calls only for genuinely-new question texts (cached thereafter). Tests **170 → 258** (+88, all offline fakes), ruff clean. Ticket 07 (eval) is quota-blocked at 74 Questions × ≥2 modes ≈ 148+ requests — needs the 10-credit unlock (1000/day) or a staged multi-day run.
 
+**Follow-up (same day): the 502 wrinkle fixed per ADR-0002** (`docs/adr/0002-transient-transport-failures-are-retried.md`) — burst-429 AND transient-upstream 5xx (408/425/500/502/503/504) now retry with the same exponential backoff on one shared `retries` budget; daily-quota 429 and client errors still raise immediately; the classification lives in one function (`rag_core.embeddings.should_retry`) consumed by both adapters. Tests 258 → **261**, ruff clean.
+
 - [x] `pipeline.answer(question, config)` is exported and runnable as a plain callable (possible spec contract for future API wrap)
 - [x] ask CLI returns a cited answer on a real Question; citations map to the numbered sources mechanically
 - [x] `--show-chunks` prints every retrieved Chunk with rank, score, doc_name, served page, and a text snippet; `--mode dense|hybrid`, `--top-k`, `--rerank` all function

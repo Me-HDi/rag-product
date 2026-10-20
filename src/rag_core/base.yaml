@@ -9,7 +9,7 @@ serving:
     model: null
     api_key_env: null
     temperature: 0 # PINNED (spec): the adapter sends 0 regardless of any overlay value
-    retries: 3 # 429 rate-limit retry attempts (free-tier hosting rate-limits)
+    retries: 3 # burst-429 + transient-upstream 5xx retry attempts (ADR-0002) (free-tier hosting rate-limits)
     timeout: 60 # seconds per chat request (endpoint response budget)
 embeddings: # positions only — the ACTIVE endpoint/model/dims come from configs/default.yaml
   provider: openai
@@ -21,7 +21,7 @@ embeddings: # positions only — the ACTIVE endpoint/model/dims come from config
   # one supports request-side reduction)
   api_key_env: null
   batch_size: 16 # texts per embeddings request (TEI CPU: small steady batches)
-  retries: 5 # 429 rate-limit retry attempts (hosted free tier rate-limits)
+  retries: 5 # burst-429 + transient-upstream 5xx retry attempts (ADR-0002) (hosted free tier rate-limits)
   cache_path: null # set to a file path to store/replay dense vectors across runs
   tokenizer: null # chunking tokenizer spec; null = the embedding model name
   sparse: # client-side BM25 (fastembed) — served embeddings have no sparse route here
@@ -52,7 +52,7 @@ eval:
     model: null
     api_key_env: null
     temperature: 0 # PINNED: judging needs determinism like answering does
-    retries: 3 # 429 rate-limit retry attempts
+    retries: 3 # burst-429 + transient-upstream 5xx retry attempts (ADR-0002)
     timeout: 60 # seconds per judge request
   embeddings: # present but unused by the chosen ragas metrics this milestone
     provider: openai

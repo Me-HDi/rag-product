@@ -10,11 +10,13 @@ refactor). provider/base_url/model/key live only in the `serving.llm` config blo
 provider name appears in pipeline code.
 
 Temperature is PINNED to 0 (spec Implementation Decisions: free-tier rate limits
-change run-times, not results) — the builder sends 0 no matter what an overlay
-may carry. Free-tier hosting rate-limits: 429 responses retry with exponential
-backoff (2s, 4s, 8s..., `retries` attempts config-declared); a 429 that announces
-a DAILY quota (its detail carries `per-day`) can only succeed after a reset, so
-it is raised immediately instead of burned against the day's request budget.
+change run-times, not results). Free-tier hosting fails transiently: burst-429
+rate limits AND upstream 5xx flicker (408/425/500/502/503/504; observed live:
+OpenRouter→NVIDIA "Failed to generate completions" 502s) retry with exponential
+backoff (2s, 4s, 8s..., one shared config-declared `retries` budget — ADR-0002).
+A 429 that announces a DAILY quota (its detail carries `per-day`) can only
+succeed after a reset, so it is raised immediately instead of burned against
+the day's request budget; client errors (4xx besides those) are never retried.
 
 The transport is the only networked spot (one function, shared with the
 embeddings adapter); tests hand a fake, production builds the urllib one with
@@ -28,7 +30,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from rag_core.embeddings import Transport, TransportError, urllib_transport
+from rag_core.embeddings import Transport, TransportError, should_retry, urllib_transport
 
 # 429 rate-limit retry attempts (free-tier hosting rate-limits)
 DEFAULT_RETRIES = 3
@@ -97,12 +99,11 @@ class EndpointLLM:
                 response = self.transport(self.route, payload)
                 break
             except TransportError as error:
-                daily = "per-day" in error.detail
-                if error.status != 429 or daily or attempt >= self.retries:
+                if not should_retry(error, attempt, self.retries):
                     raise
                 self.sleeper(min(30.0, 2.0 ** (attempt + 1)))
         else:  # pragma: no cover — the loop decides inside
-            raise TransportError(429, "unreachable: retry loop exhausted")
+            raise TransportError(0, "unreachable: retry loop exhausted")
         if isinstance(response, Mapping):
             usage = response.get("usage") or {}
         else:

@@ -194,6 +194,34 @@ class TestDenseEndpointEmbeddings:
 
         assert sleeps == [2.0, 4.0, 8.0]  # retry-1 .. retries, capped growth
 
+    def test_upstream_5xx_retries_with_backoff_then_succeeds(self):
+        """ADR-0002: transient upstream 5xx retries — query-embed calls must survive eval."""
+
+        class FlakeyUpstreamTransport:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, url: str, payload: dict) -> dict:
+                self.calls += 1
+                if self.calls == 1:
+                    raise embeddings.TransportError(500, "server flickered")
+                return {"data": [{"index": 0, "embedding": [1.0]}]}
+
+        sleeps: list[float] = []
+        transport = FlakeyUpstreamTransport()
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=transport,
+            sleeper=sleeps.append,
+        )
+
+        vectors = adapter.embed(["x"])
+
+        assert vectors == [[1.0]]
+        assert transport.calls == 2  # the 500 was retried exactly once
+        assert sleeps == [2.0]
+
     def test_non_rate_limit_errors_are_never_retried(self):
         sleeps: list[float] = []
 

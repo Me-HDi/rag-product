@@ -116,21 +116,62 @@ class TestRateLimitBackoff:
 
         assert sleeps == [2.0, 4.0]  # attempts stop; the budget is left alone from here
 
-    def test_non_rate_limit_errors_are_never_retried(self):
+    def test_transient_upstream_5xx_retries_with_backoff_then_succeeds(self):
+        """ADR-0002: upstream 5xx flicker retries (the observed live OpenRouter→NVIDIA 502s)."""
+
+        class FlakeyUpstreamTransport:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, url: str, payload: dict) -> dict:
+                self.calls += 1
+                if self.calls == 1:
+                    raise llm.TransportError(502, '{"error": "Failed to generate completions"}')
+                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+
+        sleeps: list[float] = []
+        transport = FlakeyUpstreamTransport()
+        adapter = llm.EndpointLLM(
+            "https://host.example/api/v1", "m", transport=transport, sleeper=sleeps.append
+        )
+
+        assert adapter.complete("q") == "ok"
+        assert transport.calls == 2  # the 502 was retried exactly once
+        assert sleeps == [2.0]  # exponential backoff starts at 2s
+
+    def test_transient_5xx_gives_up_after_the_configured_retries(self):
+        """5xx retries share the same configured budget — eval rows burn at most `retries`."""
         sleeps: list[float] = []
 
-        def broken(url: str, payload: dict) -> dict:
-            raise llm.TransportError(500, "server exploded")
+        def always_down(url: str, payload: dict) -> dict:
+            raise llm.TransportError(503, "upstream unavailable")
 
         adapter = llm.EndpointLLM(
-            "https://host.example/api/v1", "m", transport=broken, sleeper=sleeps.append
+            "https://host.example/api/v1", "m", transport=always_down, retries=2,
+            sleeper=sleeps.append,
         )
 
         with pytest.raises(llm.TransportError) as box:
             adapter.complete("q")
 
-        assert box.value.status == 500
-        assert sleeps == []  # no retry: a 5xx is a dead end, not a rate limit
+        assert box.value.status == 503
+        assert sleeps == [2.0, 4.0]  # one sleep per retry, then exhausted
+
+    def test_client_errors_are_never_retried(self):
+        sleeps: list[float] = []
+
+        def broken_schema(url: str, payload: dict) -> dict:
+            raise llm.TransportError(400, "bad request")
+
+        adapter = llm.EndpointLLM(
+            "https://host.example/api/v1", "m", transport=broken_schema, sleeper=sleeps.append
+        )
+
+        with pytest.raises(llm.TransportError) as box:
+            adapter.complete("q")
+
+        assert box.value.status == 400
+        assert sleeps == []  # no retry: a client error is a dead end, not a flake
 
     def test_daily_quota_429s_are_not_retried(self):
         """A per-day 429 has no future within seconds — never burn request budget on sleep."""
