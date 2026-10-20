@@ -6,3 +6,9 @@
 {"stage":"retrieve","latency_ms":6902.63270000105,"config":"default","mode":"hybrid","top_k":3,"retrieved":[{"rank":1,"doc_name":"AMCOR_2023_10K","page":32},{"rank":2,"doc_name":"BESTBUY_2023_10K","page":18},{"rank":3,"doc_name":"AMCOR_2023_10K","page":29}]}
 {"stage":"generate","latency_ms":3183.2887000000483,"config":"default","model":"nvidia/nemotron-3.5-super-vl:free","prompt_chars":5099,"answer_chars":74}
 {"stage":"ask","latency_ms":11127.624200000355,"config":"default","mode":"hybrid","top_k":3,"reranked":false,"insufficient":true,"citations":0}
+{"stage":"retrieve","latency_ms":7619.225299999016,"config":"default","mode":"dense","top_k":4,"retrieved":[{"rank":1,"doc_name":"AMCOR_2023_10K","page":48},{"rank":2,"doc_name":"AMCOR_2023_10K","page":13},{"rank":3,"doc_name":"AMCOR_2023_10K","page":119},{"rank":4,"doc_name":"AMCOR_2023_10K","page":152}]}
+{"stage":"generate","latency_ms":1998.4757000001991,"config":"default","model":"nvidia/nemotron-3.5-super-vl:free","prompt_chars":1681,"answer_chars":74}
+{"stage":"ask","latency_ms":10587.610999999015,"config":"default","mode":"dense","top_k":4,"reranked":false,"insufficient":true,"citations":0}
+{"stage":"retrieve","latency_ms":6815.72210000013,"config":"default","mode":"dense","top_k":8,"retrieved":[{"rank":1,"doc_name":"AMCOR_2023_10K","page":48},{"rank":2,"doc_name":"AMCOR_2023_10K","page":13},{"rank":3,"doc_name":"AMCOR_2023_10K","page":119},{"rank":4,"doc_name":"AMCOR_2023_10K","page":152},{"rank":5,"doc_name":"AMCOR_2023_10K","page":122},{"rank":6,"doc_name":"AMCOR_2023_10K","page":30},{"rank":7,"doc_name":"AMCOR_2023_10K","page":118},{"rank":8,"doc_name":"AMCOR_2023_10K","page":121}]}
+{"stage":"generate","latency_ms":2377.902299998823,"config":"default","model":"nvidia/nemotron-3.5-super-vl:free","prompt_chars":4057,"answer_chars":280}
+{"stage":"ask","latency_ms":10362.06409999977,"config":"default","mode":"dense","top_k":8,"reranked":false,"insufficient":false,"citations":1}
