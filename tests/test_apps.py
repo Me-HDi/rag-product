@@ -17,6 +17,254 @@ def run(*argv: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _replace(parsed, doc_name):
+    """A ParsedFiling variant under another doc_name (fixture reuse across Filings)."""
+    import dataclasses
+
+    return dataclasses.replace(parsed, doc_name=doc_name)
+
+
+def _empty_fetch(doc_names):
+    """A FetchReport for an already-fetched playlist: nothing to download."""
+    from rag_core.parsing import FetchReport
+
+    return FetchReport(
+        doc_names=list(doc_names),
+        fetched=[],
+        already_present=list(doc_names),
+        missing_doc_link=[],
+        errors=[],
+    )
+
+
+def test_worker_ingest_help_advertises_the_command_surface():
+    result = run("apps.worker", "ingest", "--help")
+
+    assert result.returncode == 0
+    assert "--limit" in result.stdout
+    assert "--prune" in result.stdout
+    assert "docs_active" in result.stdout or "alias" in result.stdout
+
+
+def test_worker_ingest_argv_defaults():
+    from apps.worker.__main__ import build_parser
+
+    args = build_parser().parse_args(["ingest"])
+
+    assert args.config == "default"
+    assert args.limit is None  # the default runs the FULL doc-selection list
+    assert args.prune is False
+
+
+def test_worker_ingest_run_is_logged_and_idempotent_offline(
+    tmp_path, monkeypatch, unit_parsed_filing
+):
+    """run_ingest over the fake client + fake embedder seams; no docker, no network."""
+    import argparse
+    import json
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient, NoopEmbedder
+    from tests.unit_filing import WordTokenizer
+
+    (tmp_path / "playlist.txt").write_text("UNIT_2023_10K\nDOC_B_2023_10K\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "DOC_SELECTION_LIST", tmp_path / "playlist.txt")
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: FakeClient())
+    monkeypatch.setattr(
+        worker.embeddings,
+        "embeddings_from_config",
+        lambda config: NoopEmbedder(),
+    )
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
+    monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
+    monkeypatch.setattr(
+        worker.parsing,
+        "parse_filing",
+        lambda name, **_: _replace(unit_parsed_filing, name),
+    )
+    monkeypatch.setattr(
+        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+    )
+
+    worker.run_ingest(
+        argparse.Namespace(command="ingest", config="default", limit=None, prune=False)
+    )
+    configure_run_logging(None)
+
+    # stage logs landed under results/ingest/ with the contractual stage names
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "results" / "ingest" / "stage_logs.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    stages = {record["stage"] for record in records}
+    assert {"fetch", "parse", "chunk", "embed", "upsert", "alias", "ingest"} <= stages
+
+    # the run record carries the counts the idempotency proof builds on
+    run_record = json.loads(
+        (tmp_path / "results" / "ingest" / "last_run.json").read_text(encoding="utf-8")
+    )
+    assert run_record["point_count_after"] == 4  # two chunks per Filing
+    assert run_record["point_count_before"] == 0
+    assert run_record["alias_published"] is True  # a FULL run publishes docs_active
+
+
+def test_worker_ingest_run_with_limit_never_prunes_or_publishes(
+    tmp_path, monkeypatch, unit_parsed_filing
+):
+    import argparse
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient, NoopEmbedder
+    from tests.unit_filing import WordTokenizer
+
+    (tmp_path / "playlist.txt").write_text("UNIT_2023_10K\nDOC_B_2023_10K\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "DOC_SELECTION_LIST", tmp_path / "playlist.txt")
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    client = FakeClient()
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
+    monkeypatch.setattr(worker.embeddings, "embeddings_from_config", lambda config: NoopEmbedder())
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
+    monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
+    monkeypatch.setattr(
+        worker.parsing,
+        "parse_filing",
+        lambda name, **_: _replace(unit_parsed_filing, name),
+    )
+    monkeypatch.setattr(
+        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+    )
+
+    worker.run_ingest(
+        argparse.Namespace(command="ingest", config="default", limit=1, prune=False)
+    )
+    configure_run_logging(None)
+
+    assert client.alias_ops == []  # limited run publishes nothing
+    assert client.deletes == []  # limited run prunes nothing
+
+
+def test_worker_ingest_sizes_the_collection_from_config_dimensions(
+    tmp_path, monkeypatch, unit_parsed_filing
+):
+    """The collection's dense size is config embeddings.dimensions — never a hardcoded dim."""
+    import argparse
+    import json
+
+    from apps.worker import __main__ as worker
+    from rag_core import ingest
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient, NoopEmbedder
+    from tests.unit_filing import WordTokenizer
+
+    class HostedConfig(dict):
+        name = "hosted"
+
+    config = HostedConfig(
+        embeddings={
+            "base_url": "https://openrouter.example/api/v1",
+            "model": "openai/text-embedding-3-small",
+            "dimensions": 1536,
+            "batch_size": 64,
+            "tokenizer": None,
+            "api_key_env": None,
+            "sparse": {"model": "Qdrant/bm25", "requires_idf": True},
+        },
+        store={"url": "http://localhost:6333", "alias": "docs_active", "upsert_batch_size": 64},
+        parsing=None,
+    )
+    monkeypatch.setattr(worker, "load_config", lambda _name: config)
+    (tmp_path / "playlist.txt").write_text("UNIT_2023_10K\n", encoding="utf-8")
+    monkeypatch.setattr(worker, "DOC_SELECTION_LIST", tmp_path / "playlist.txt")
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    client = FakeClient()
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
+    monkeypatch.setattr(worker.embeddings, "embeddings_from_config", lambda config: NoopEmbedder())
+    monkeypatch.setattr(worker.embeddings, "probe_endpoint", lambda embedder, **_: {"probe": True})
+    monkeypatch.setattr(worker.parsing, "fetch_pdfs", lambda names, **_: _empty_fetch(names))
+    monkeypatch.setattr(
+        worker.parsing, "parse_filing", lambda name, **_: _replace(unit_parsed_filing, name)
+    )
+    monkeypatch.setattr(
+        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+    )
+
+    worker.run_ingest(
+        argparse.Namespace(command="ingest", config="hosted", limit=None, prune=False)
+    )
+    configure_run_logging(None)
+
+    created = client.collections["docs_openai_text_embedding_3_small_v1"]
+    dense = created["vectors_config"][ingest.DENSE_VECTOR_NAME]
+    assert dense.size == 1536  # exactly what config asked for
+    run_record = json.loads(
+        (tmp_path / "results" / "ingest" / "last_run.json").read_text(encoding="utf-8")
+    )
+    assert run_record["collection"] == "docs_openai_text_embedding_3_small_v1"
+
+
+def test_worker_alias_switches_the_target_without_reingest(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json
+
+    from qdrant_client import models as qmodels
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient
+
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    client = FakeClient()
+    client.aliases = [
+        qmodels.AliasDescription(alias_name="docs_active", collection_name="docs_real_v1")
+    ]
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
+
+    worker.run_alias(
+        argparse.Namespace(command="alias", config="default", collection="docs_scratch_v1")
+    )
+    configure_run_logging(None)
+
+    assert client.aliases[0].collection_name == "docs_scratch_v1"  # switched, no re-ingest
+    assert "docs_scratch_v1" in capsys.readouterr().out
+
+    # and the stage log carries the swap
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "results" / "ingest" / "stage_logs.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert any(record["stage"] == "alias_control" for record in records)
+
+
+def test_worker_alias_without_collection_prints_the_current_target(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    from qdrant_client import models as qmodels
+
+    from apps.worker import __main__ as worker
+    from rag_core.logging_setup import configure_run_logging
+    from tests.test_ingest import FakeClient
+
+    monkeypatch.setattr(worker, "INGEST_RESULTS_DIR", tmp_path / "results" / "ingest")
+    client = FakeClient()
+    client.aliases = [
+        qmodels.AliasDescription(alias_name="docs_active", collection_name="docs_real_v1")
+    ]
+    monkeypatch.setattr(worker, "QdrantClient", lambda **_: client)
+
+    worker.run_alias(argparse.Namespace(command="alias", config="default", collection=None))
+    configure_run_logging(None)
+
+    assert client.alias_ops == []  # read-only listing
+    assert "docs_real_v1" in capsys.readouterr().out
+
+
 def test_worker_help_lists_select_parse_ingest_and_alias():
     result = run("apps.worker", "--help")
 
@@ -206,11 +454,13 @@ def test_worker_parse_run_logs_fetch_and_chunk_stages(tmp_path, monkeypatch, uni
         "DOC_B_2023_10K",
     ]
     assert all(record["chunks"] == 2 for record in chunks)  # the fixture's two-page yield
-    # the chunk log names the ACTIVE embedding model the tokens were budgeted against
+    # the chunk log names the tokenizer the tokens were budgeted against — the
+    # config's chunking tokenizer spec (the ACTIVE embedding model's own)
+    from apps.worker.__main__ import tokenizer_spec
     from rag_core.config import load_config
 
-    active_model = load_config("default")["embeddings"]["model"]
-    assert all(record["tokenizer"] == str(active_model) for record in chunks)
+    tokenizer = tokenizer_spec(load_config("default"))
+    assert all(record["tokenizer"] == tokenizer for record in chunks)
     assert all(record["latency_ms"] >= 0 for record in chunks)
 
 

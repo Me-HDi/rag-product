@@ -10,12 +10,26 @@ serving:
     api_key_env: null
     temperature: 0
     retries: 3
-embeddings: # served by the ADR-0001 stack: TEI/BAAI/bge-m3 dense cosine (1024 dims)
+embeddings: # positions only — the ACTIVE endpoint/model/dims come from configs/default.yaml
   provider: openai
-  base_url: null
-  model: BAAI/bge-m3 # the ACTIVE embedding model; the HybridChunker tokenizes against it
-  dimensions: 1024
+  base_url: http://localhost:8081 # local TEI (docker compose `tei`): the local fallback
+  model: BAAI/bge-m3 # wanted by the TEI service; overlays override to the active model
+  dimensions: 1024 # TEI's bge-m3 dense is 1024 — overlays override to the active dims
+  send_dimensions: false # omit `dimensions` in requests (the model serves its NATIVE
+  # size; several hosted models reject the parameter — overlays opt back in when
+  # one supports request-side reduction)
   api_key_env: null
+  batch_size: 16 # texts per embeddings request (TEI CPU: small steady batches)
+  retries: 5 # 429 rate-limit retry attempts (hosted free tier rate-limits)
+  cache_path: null # set to a file path to store/replay dense vectors across runs
+  tokenizer: null # chunking tokenizer spec; null = the embedding model name
+  sparse: # client-side BM25 (fastembed) — served embeddings have no sparse route here
+    model: Qdrant/bm25 # fastembed name; scores expect the collection IDF modifier
+    requires_idf: true # create the sparse index with `Modifier.IDF` when true
+store: # the Qdrant the ingest writes to; reads go through the alias by default
+  url: http://localhost:6333
+  alias: docs_active
+  upsert_batch_size: 64 # points per upsert call
 retrieval:
   top_k: 8
   prefetch_multiplier: 4

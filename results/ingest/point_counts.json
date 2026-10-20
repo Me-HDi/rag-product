@@ -1,0 +1,113 @@
+{
+  "collection": "docs_nvidia_nemotron_3_embed_1b_free_v1",
+  "model": "nvidia/nemotron-3-embed-1b:free",
+  "dimensions": 2048,
+  "sequence": [
+    {
+      "run": "run-1",
+      "limit": 3,
+      "prune": false,
+      "point_count_before": 0,
+      "point_count_after": 1807,
+      "chunks_upserted": 1809,
+      "failures": [],
+      "comment": "b: warm --limit 3 (batch 64)"
+    },
+    {
+      "run": "run-2",
+      "limit": 10,
+      "prune": false,
+      "point_count_before": 1807,
+      "point_count_after": 1924,
+      "chunks_upserted": 117,
+      "failures": [
+        "BOEING_2022_10K",
+        "AMERICANEXPRESS_2022_10K",
+        "AMD_2022_10K",
+        "PEPSICO_2022_10K",
+        "AMCOR_2023_10K",
+        "VERIZON_2022_10K",
+        "Pfizer_2023Q2_10Q",
+        "PFIZER_2021_10K"
+      ],
+      "comment": "c attempt-1: batch-1024 attempt, 8 filings HTTP 400 (>256 input cap), 2 small filings landed"
+    },
+    {
+      "run": "run-3",
+      "limit": 10,
+      "prune": false,
+      "point_count_before": 1924,
+      "point_count_after": 3525,
+      "chunks_upserted": 3542,
+      "failures": [
+        "VERIZON_2022_10K",
+        "Pfizer_2023Q2_10Q",
+        "PFIZER_2021_10K"
+      ],
+      "comment": "c attempt-2: batch 256; 7 filings landed, daily quota 50 exhausted mid-run (3 pending)"
+    },
+    {
+      "run": "run-4",
+      "limit": 10,
+      "prune": false,
+      "point_count_before": 3525,
+      "point_count_after": 3525,
+      "chunks_upserted": 3542,
+      "failures": [
+        "VERIZON_2022_10K",
+        "Pfizer_2023Q2_10Q",
+        "PFIZER_2021_10K"
+      ],
+      "comment": "c attempt-3 (next-window replay attempt): all 7 replays free via cache, 3 fresh embeds 429'd at X-RateLimit-Remaining 0 (daily window 2026-10-19 already exhausted; reset header = 2026-10-20T00:00Z); zero quota consumed — the pause-state replay-proof by accident"
+    },
+    {
+      "run": "run-5",
+      "limit": 10,
+      "prune": false,
+      "point_count_before": 3525,
+      "point_count_after": 5212,
+      "chunks_upserted": 5252,
+      "failures": [],
+      "comment": "c-tail heal (2026-10-20 window): VERIZON_2022_10K (530 chunks, 9 cache hits), Pfizer_2023Q2_10Q (393, 0 hits), PFIZER_2021_10K (787, 18 hits) land; 9 requests / 544319 prompt tokens; full 10-Filing corpus count"
+    },
+    {
+      "run": "run-6",
+      "limit": 3,
+      "prune": true,
+      "point_count_before": 5212,
+      "point_count_after": 1807,
+      "chunks_upserted": 1809,
+      "points_deleted": 3405,
+      "failures": [],
+      "comment": "d: deletion/prune proof (--limit 3 --prune): the 7 out-of-slice Filings' points deleted by the doc_name-must_not selector; embeds 100% cache replay (0 requests)"
+    },
+    {
+      "run": "run-7",
+      "limit": null,
+      "prune": true,
+      "full_list": true,
+      "point_count_before": 1807,
+      "point_count_after": 10034,
+      "chunks_upserted": 10150,
+      "failures": [],
+      "stale_pruned": true,
+      "alias_published": true,
+      "alias_previous": null,
+      "comment": "e: FULL 20-Filing ingest — all parses cached; fresh embeds only spots 11-20 (25 requests / 1556337 prompt tokens); prune over the full list deleted nothing (corpus == list); docs_active published (first publish, previous None)"
+    },
+    {
+      "run": "run-8",
+      "limit": null,
+      "prune": true,
+      "full_list": true,
+      "point_count_before": 10034,
+      "point_count_after": 10034,
+      "chunks_upserted": 10150,
+      "failures": [],
+      "stale_pruned": true,
+      "alias_published": false,
+      "comment": "f: MILESTONE CRITERION 1 — second full ingest: point_count_before == point_count_after == 10034, ZERO embedding requests (embed-cache replay, cache_hits == chunks for all 20), alias publish an idempotent no-op (changed: false)"
+    }
+  ],
+  "note": "final corpus: 10034 points / 10150 chunks over the 20-Filing list (116 within-corpus duplicate chunk-hash ids collapse onto deterministic point ids); today's window spend: 34 fresh-text requests (9 in run-5, 25 in run-7) + 2 probes = 2100693 prompt tokens"
+}

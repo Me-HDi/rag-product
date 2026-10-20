@@ -21,6 +21,7 @@ import hashlib
 import time
 import uuid
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 
 from docling.chunking import HybridChunker
@@ -40,6 +41,39 @@ DOC_ID_NAMESPACE = uuid.UUID("7567881f-c688-4298-ac68-6e2729bd4217")
 # The ACTIVE embedding model supplies the tokenizer; its own context is a retrieval
 # granularity concern, not a chunking one.
 CHUNK_MAX_TOKENS = 512
+
+# Tiktoken registry names the resolver dispatches to docling-core's
+# OpenAITokenizer (resolved once per (encoding, budget)). The active embedding
+# model names the tokenizer via config (`embeddings.tokenizer`): OpenAI
+# text-embedding-3-* models are cl100k_base — a tiktoken encoding, NOT an HF hub
+# tokenizer — while HF-native models fall back to HuggingFaceTokenizer.
+_TIKTOKEN_ENCODINGS = frozenset(
+    {"cl100k_base", "o200k_base", "o200k_harmony", "p50k_base", "p50k_edit", "r50k_base"}
+)
+
+
+def is_tiktoken_encoding(name: str) -> bool:
+    """Whether a tokenizer spec names a tiktoken registry encoding (vs an HF hub id)."""
+    return name in _TIKTOKEN_ENCODINGS
+
+
+@lru_cache(maxsize=8)
+def tiktoken_tokenizer(encoding_name: str, max_tokens: int) -> BaseTokenizer:
+    """docling-core's OpenAITokenizer over one tiktoken encoding, resolved ONCE.
+
+    `tiktoken.get_encoding` downloads the BPE blob on first use and caches it
+    locally afterwards; the lru_cache keeps each (encoding, budget) pair at one
+    instance per process, so chunking never re-resolves mid-run.
+    """
+    import tiktoken
+    from docling_core.transforms.chunker.tokenizer.openai import OpenAITokenizer
+
+    return OpenAITokenizer(
+        tokenizer_name=encoding_name,
+        tokenizer=tiktoken.get_encoding(encoding_name),
+        max_tokens=max_tokens,
+    )
+
 
 _SEPARATOR = "\x1f"  # unit separator: joins identity fields into one hashable seed
 
@@ -85,14 +119,20 @@ def assemble_chunk_text(
 
 
 def resolve_embedding_tokenizer(embedding_tokenizer: str | BaseTokenizer) -> BaseTokenizer:
-    """The chunker's tokenizer: the ACTIVE embedding model's (bge-m3 by config name),
-    or a tokenizer object already prepared (offline tests pass stand-ins).
+    """The chunker's tokenizer: the ACTIVE embedding model's (config-named spec).
 
-    A first resolution downloads the tokenizer into the local HF cache (expected and
-    allowed to take a while); afterwards it resolves from that cache.
+    Three shapes, resolved once each:
+    - a base tokenizer object already prepared (offline tests pass stand-ins);
+    - a tiktoken encoding name (e.g. `cl100k_base`, what OpenAI
+      text-embedding-3-small actually tokenizes with) -> OpenAITokenizer;
+    - anything else is an HF hub tokenizer id (e.g. `BAAI/bge-m3`) -> downloads
+      into the local HF cache on first resolution (expected and allowed to take
+      a while; afterwards it resolves from that cache).
     """
     if isinstance(embedding_tokenizer, BaseTokenizer):
         return embedding_tokenizer
+    if is_tiktoken_encoding(embedding_tokenizer):
+        return tiktoken_tokenizer(embedding_tokenizer, CHUNK_MAX_TOKENS)
     return HuggingFaceTokenizer.from_pretrained(embedding_tokenizer, max_tokens=CHUNK_MAX_TOKENS)
 
 

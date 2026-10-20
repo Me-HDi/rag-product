@@ -1,0 +1,40 @@
+# The ACTIVE named config over `rag_core/base.yaml` (deep merge) — the hosted
+# free-tier embeddings endpoint per the current operator decision. Local TEI
+# stays composed in docker-compose.yml as the local fallback position (its
+# route follows the base.yaml defaults, not this overlay).
+#
+# Secrets never live here: the API key the adapter uses is merged LAST from the
+# git-ignored `configs/secrets.yaml` as `embeddings.api_key` (raw value) — the
+# adapter receives it via config and never logs or stores it.
+embeddings:
+  # OpenAI-compatible embeddings served hosted (verified route:
+  # POST https://openrouter.ai/api/v1/embeddings with model/input).
+  base_url: https://openrouter.ai/api/v1
+  model: nvidia/nemotron-3-embed-1b:free # the ACTIVE embedding model (free tier)
+  dimensions: 2048 # the model's NATIVE dimension — the collection `dense` size comes from here
+  send_dimensions: false # NEVER send `dimensions` in requests: this model rejects a
+  # reduced-dims parameter (NVIDIA NIM support matrix: dims must be 2048 or absent);
+  # the collection is sized by the config above and `probe_endpoint` asserts the
+  # served vector length against it before any bootstrap.
+  batch_size: 256 # texts per embeddings request — the LIVE endpoint's hard maximum
+  # (verified in-repo 2026-10-19: >256 inputs → HTTP 400 "input count exceeds maximum
+  # allowed batch size; maximum of 256"; short-text probes at 512/1024 had slipped past
+  # a different serving path. Re-verify if model/endpoint changes.)
+  retries: 5 # 429 rate-limit retries with exponential backoff (free tier rate-limits)
+  # The chunker's tokenizer: the model's own architecture (a Ministral-3-3B-derived
+
+  # pruned backbone). Resolved from the model's own ungated HF release — the pure
+  # text embedding repo carries the same `tokenizer.json`/`tokenizer_config.json`
+  # as the upstream `mistralai/Ministral-3-3B-Instruct-2512` (which also ships
+  # `tokenizer.json`/`tekken.json` but wraps them in the multimodal mistral-common
+  # packaging). Chunk token counts only set chunk SIZE, and every chunk stays far
+  # under the model's 4096-token validated input limit.
+  tokenizer: nvidia/Nemotron-3-Embed-1B-BF16
+  # Persistent dense-vector cache over the transport: re-running ingest (partial
+  # progress, the idempotency rerun, a crash mid-corpus) replays stored vectors
+  # instead of re-billing a rate-limited provider. Keyed by model id + text so a
+  # model swap never reuses stale vectors; the file is git-ignored (data/).
+  cache_path: data/embed_cache.jsonl
+  sparse: # client-side BM25 (fastembed) — hosted endpoints serve no sparse route
+    model: Qdrant/bm25
+    requires_idf: true
