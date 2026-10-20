@@ -48,7 +48,7 @@ class TransportError(RuntimeError):
     """A transport-level HTTP failure, carrying the status code for retry decisions."""
 
     def __init__(self, status: int, detail: str) -> None:
-        super().__init__(f"embeddings request failed [{status}]: {detail}")
+        super().__init__(f"HTTP request failed [{status}]: {detail}")
         self.status = status
         self.detail = detail
 
