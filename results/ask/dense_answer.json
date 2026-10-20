@@ -1,0 +1,62 @@
+{
+  "question": "Has AMCOR's quick ratio improved or declined between FY2023 and FY2022? If the quick ratio is not something that a financial analyst would ask about a company like this, then state that and explain why.",
+  "answer": "The sources do not contain sufficient information to answer this question.",
+  "insufficient": true,
+  "citations": [],
+  "sources": [
+    {
+      "rank": 1,
+      "score": 0.40655756,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 32,
+      "section_path": [
+        "Consolidated Results of Operations"
+      ],
+      "chunk_hash": "ccdee73d5508147fcba81d61bc266efa3d2924bd935ebd9d8c454b2593f2e795",
+      "text": "Net sales, 2023 = $ 14,694. Net sales, 2022 = $ 14,544. Operating income, 2023 = 1,508. Operating income, 2022 = 1,239. Operating income as a percentage of net sales, 2023 = 10.3 %. Operating income as a percentage of net sales, 2022 = 8.5 %. Net income attributable to Amcor plc, 2023 = $ 1,048. Net income attributable to Amcor plc, 2022 = $ 805. Diluted Earnings Per Share, 2023 = $ 0.705. Diluted Earnings Per Share, 2022 = $ 0.529\nNet sales increased by $150 million, or 1%, in fiscal year 2023, compared to fiscal year 2022. Excluding the pass-through of raw material costs of $776 million, negative currency impacts of $426 million, and the negative impact of disposed and ceased operations of $207 million, the remaining variation in net sales for the fiscal year 2023 was an increase of $7 million, or 0%, reflecting price/mix benefits of 3% and unfavorable volumes of (3%).\nNet income attributable to Amcor plc increased by $243 million, or 30%, in fiscal year 2023, compared to fiscal year 2022, mainly as a result of a pre-tax net gain of $215 million on the disposal of the Russian business in fiscal year 2023, decreased restructuring, impairment, and other related activities, net of $123 million, and a decrease in income tax expense of $107 million, partially offset by a decrease in gross profit of $95 million and an increase in net interest expense of $124 million."
+    },
+    {
+      "rank": 2,
+      "score": 0.40643805,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 29,
+      "section_path": [
+        "Two Year Review of Results"
+      ],
+      "chunk_hash": "7d206b6bac95d902b923b4d0369ae899798ccac4cdc806261a0e526dc9aba480",
+      "text": "\n non-operating income, net, 2022.100.0 % = 0.1. Income before income taxes, 2023.$ 14,694 = 1,251. Income before income taxes, 2023.100.0 % = 8.5. Income before income taxes, 2022.$ 14,544 = 1,115. Income before income taxes, 2022.100.0 % = 7.7. Income tax expense, 2023.$ 14,694 = (193). Income tax expense, 2023.100.0 % = (1.3). Income tax expense, 2022.$ 14,544 = (300). Income tax expense, 2022.100.0 % = (2.1). Net income, 2023.$ 14,694 = $ 1,058. Net income, 2023.100.0 % = 7.2 %. Net income, 2022.$ 14,544 = $ 815. Net income, 2022.100.0 % = 5.6 %. Net income attributable to non-controlling interests, 2023.$ 14,694 = (10). Net income attributable to non-controlling interests, 2023.100.0 % = (0.1). Net income attributable to non-controlling interests, 2022.$ 14,544 = (10). Net income attributable to non-controlling interests, 2022.100.0 % = (0.1). Net income attributable to Amcor plc, 2023.$ 14,694 = $ 1,048. Net income attributable to Amcor plc, 2023.100.0 % = 7.1 %. Net income attributable to Amcor plc, 2022.$ 14,544 = $ 805. Net income attributable to Amcor plc,"
+    },
+    {
+      "rank": 3,
+      "score": 0.40423995,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 30,
+      "section_path": [
+        "Overview"
+      ],
+      "chunk_hash": "54e7e80bd627fcf0336bc505fa3168e6c2e448b646037ad5d29d2d370eefcd90",
+      "text": "Amcor is a global leader in developing and producing responsible packaging for food, beverage, pharmaceutical, medical, home and personalcare, and other products. We work with leading companies around the world to protect their products and the people who rely on them, differentiate brands, and improve supply chains through a range of flexible and rigid packaging, specialty cartons, closures, and services. We are focused on making packaging that is increasingly light-weighted, recyclable and reusable, and made using an increasing amount of recycled content. During fiscal year 2023, Amcor generated $14.7 billion in sales from operations that spanned 218 locations in over 40 countries."
+    },
+    {
+      "rank": 4,
+      "score": 0.40109235,
+      "doc_name": "AMCOR_2023_10K",
+      "page": 98,
+      "section_path": [
+        "Note 19 - Earnings Per Share Computations"
+      ],
+      "chunk_hash": "f1996c798bd89983de686782ceb10f79fbc45d77ce7a457bc466e3ca9df5c32d",
+      "text": "\nNumerator, Years ended June 30,.2023 = . Numerator, Years ended June 30,.2022 = . Numerator, Years ended June 30,.2021 = . Net income attributable to Amcor plc, Years ended June 30,.2023 = $ 1,048. Net income attributable to Amcor plc, Years ended June 30,.2022 = $ 805. Net income attributable to Amcor plc, Years ended June 30,.2021 = $ 939. Distributed and undistributed earnings attributable to shares to be repurchased, Years ended June 30,.2023 = (7). Distributed and undistributed earnings attributable to shares to be repurchased, Years ended June 30,.2022 = (3). Distributed and undistributed earnings attributable to shares to be repurchased, Years ended June 30,.2021 = (2). Net income available to ordinary shareholders of Amcor plc-basic and diluted, Years ended June 30,.2023 = $ 1,041. Net income available to ordinary shareholders of Amcor plc-basic and diluted, Years ended June 30,.2022 = $ 802. Net income available to ordinary shareholders of Amcor plc-basic and diluted, Years ended June 30,.2021 = $ 937. Denominator, Years ended June 30,.2023 = . Denominator, Years ended June 30,.2022 = . Denominator, Years ended June 30,.2021 = . Weighted-average ordinary shares outstanding, Years ended June 30,.2023 = 1,478. Weighted-average ordinary shares outstanding, Years ended June 30,.2022 = 1,514. Weighted-average ordinary shares outstanding, Years ended June 30,.2021 = 1,553. Weighted-average ordinary shares to be repurchased by Amcor plc, Years ended June 30,.2023 = (10). Weighted-average ordinary shares to be repurchased by Amcor plc, Years ended June"
+    }
+  ],
+  "mode": "dense",
+  "top_k": 4,
+  "reranked": false,
+  "config": "default",
+  "model": "nvidia/nemotron-3.5-super-vl:free",
+  "timings": {
+    "retrieve_ms": 6715.605499999583,
+    "rerank_ms": null,
+    "generate_ms": 4145.135400000072
+  }
+}
