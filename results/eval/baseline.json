@@ -1,0 +1,40 @@
+{
+  "baseline": true,
+  "marked_at": "2026-10-21T14:40:27+00:00",
+  "config": "default",
+  "mode": "dense",
+  "top_k": 8,
+  "models": {
+    "llm": "nvidia/nemotron-3.5-super-vl:free",
+    "embeddings": "nvidia/nemotron-3-embed-1b:free"
+  },
+  "csv": "results/eval/default_dense.csv",
+  "summary": "results/eval/default_dense_summary.json",
+  "manifest": "results/eval/default_dense_manifest.json",
+  "question_ids": [
+    "financebench_id_00215",
+    "financebench_id_00216",
+    "financebench_id_00222",
+    "financebench_id_00464",
+    "financebench_id_00499",
+    "financebench_id_00678",
+    "financebench_id_01198",
+    "financebench_id_01328",
+    "financebench_id_01351",
+    "financebench_id_01491",
+    "financebench_id_01964",
+    "financebench_id_03620"
+  ],
+  "metrics": {
+    "questions": 12,
+    "filing_hit": 1.0,
+    "any_gold_page_hit": 0.5,
+    "all_gold_pages_hit": 0.4166666666666667,
+    "page_mrr": 0.39485,
+    "page_mrr_ranked": 6,
+    "numeric_match": 0.5,
+    "numeric_applicable": 4,
+    "numeric_na": 8
+  },
+  "note": "official baseline-to-beat (spec user story 25); a later run supersedes it by writing a new baseline.json"
+}
