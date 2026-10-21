@@ -142,7 +142,24 @@ class EndpointEmbeddings:
         return payload
 
     def _post_once(self, payload: dict) -> Any:
-        return self.transport(self.route, payload)
+        """One transport call, then the body usability check: a 200 WITHOUT
+        `data` — an upstream pool failing behind an HTTP 200 — is the same
+        transient class as a 5xx (ADR-0002) and raises a 502-class
+        TransportError instead of leaking a KeyError into `embed`."""
+        response = self.transport(self.route, payload)
+        data = (
+            response.get("data")
+            if isinstance(response, Mapping)
+            else getattr(response, "data", None)
+        )
+        if not data:
+            body = (
+                json.dumps(response)[:300]
+                if isinstance(response, Mapping)
+                else str(response)[:300]
+            )
+            raise TransportError(502, f"embeddings body unusable (no data): {body}")
+        return response
 
     def _transport_with_retries(self, payload: dict) -> Any:
         """One transport call, retried per the ADR-0002 policy (backoff 2s, 4s, 8s...).

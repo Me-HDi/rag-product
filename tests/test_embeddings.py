@@ -222,6 +222,50 @@ class TestDenseEndpointEmbeddings:
         assert transport.calls == 2  # the 500 was retried exactly once
         assert sleeps == [2.0]
 
+    def test_http_200_without_data_is_a_transient_failure_retried(self):
+        """The chat twin of this failure cost a hybrid eval run: a 200 body without
+        the data payload is an upstream failure behind HTTP 200 — transient (ADR-0002)."""
+
+        calls = {"n": 0}
+
+        def unusable_then_good(url: str, payload: dict) -> dict:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"error": {"message": "Failed to embed", "code": 502}}
+            return {"data": [{"index": 0, "embedding": [1.0]}]}
+
+        sleeps: list[float] = []
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=unusable_then_good,
+            sleeper=sleeps.append,
+        )
+
+        assert adapter.embed(["x"]) == [[1.0]]
+        assert calls["n"] == 2
+        assert sleeps == [2.0]
+
+    def test_http_200_without_data_exhausted_raises_transport_error(self):
+        def always_unusable(url: str, payload: dict) -> dict:
+            return {"error": {"message": "pool down"}}
+
+        sleeps: list[float] = []
+        adapter = embeddings.EndpointEmbeddings(
+            "https://host.example/api/v1",
+            "some/model",
+            transport=always_unusable,
+            retries=2,
+            sleeper=sleeps.append,
+        )
+
+        with pytest.raises(embeddings.TransportError) as box:
+            adapter.embed(["x"])
+
+        assert box.value.status == 502  # 502-CLASS: routed through the shared classifier
+        assert "no data" in box.value.detail
+        assert sleeps == [2.0, 4.0]
+
     def test_non_rate_limit_errors_are_never_retried(self):
         sleeps: list[float] = []
 
