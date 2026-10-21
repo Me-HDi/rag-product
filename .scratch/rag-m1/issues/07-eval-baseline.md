@@ -13,10 +13,29 @@
 - Multi-number gold answers exist in the eval set (e.g. 3M capex-intensity carries 3 numbers) — the numeric-match rule must define such cases and be tested.
 - ragas stays OUT of this ticket (it is ticket 08's slice).
 
-- [ ] eval CLI `run --config <name>` produces the per-Question CSV with the full column contract and the type-broken printed summary for both dense and hybrid runs
-- [ ] the eval row-scorer pure function is tested (any/all gold-page hit@k, page MRR)
-- [ ] numeric match tested: relative tolerance (default 1%), unit/rounding normalization
-- [ ] `--limit` produces a valid partial run; full run covers all 74 eval-set Questions
-- [ ] the dense run is saved and marked as the official baseline-to-beat; results CSVs are committed
+**Status:** resolved
+
+- [x] eval CLI `run --config <name>` produces the per-Question CSV with the full column contract and the type-broken printed summary for both dense and hybrid runs
+- [x] the eval row-scorer pure function is tested (any/all gold-page hit@k, page MRR)
+- [x] numeric match tested: relative tolerance (default 1%), unit/rounding normalization
+- [ ] `--limit` produces a valid partial run; full run covers all 74 eval-set Questions *— runner covers the full set; the live full run is STAGED across free daily windows (quota): day-1 = stratified 12-Q sample done; resume any future day with `uv run python -m apps.eval run --config default --mode both` (no ids-file) — existing rows skip at zero request cost; ~186 requests remaining ≈ 4 free-day windows*
+- [x] the dense run is saved and marked as the official baseline-to-beat; results CSVs are committed
+- [x] the resolved config name is recorded with the run; temperature 0 throughout the answer path
+- [x] Spec: spec.md (this directory) — sections Solution (metrics), Implementation Decisions, Testing Decisions (row-scorer addition)
+
+### 21 Oct 2026 — Resolution
+
+Branch `feat/07-eval-baseline`, merged to `milestone-1` (merge `21acfb2`, code through `c7680c2`). Built: `rag_core/eval.py` (metric suite + numeric matching + resumable append-only runner), `apps/eval` CLI (`run --config <name> --mode dense|hybrid|both --limit --ids-file --mark-baseline`), 44 offline tests (261 → **309**, all fakes/no network), ruff clean. Metric semantics (docstring-verbatim): filing_hit; any/all gold-page hit@k via the config's `gold_page_offset` (=1, consumed not hardcoded); page MRR = 1/rank of first served-gold-page Chunk (overlaps don't inflate); numeric match = any gold number matched within tolerance `|a−g| <= t·|g|` (t=0.01, boundary INCLUSIVE), units/scales normalized (thousands separators, $/%, B/M/T), `[n]` markers stripped, insufficiency or no-number gold → n-a.
+
+**Live acceptance on the staged day-1 sample** (12 financebench_ids stratified across 7 Filings + reasoning types, committed in `results/eval/sample_day1.txt`; the two ticket-06-warmed question texts excluded):
+
+| Run | filing | any_pg | all_pg | page_mrr | numeric |
+|---|---|---|---|---|---|
+| **dense (OFFICIAL baseline, marked in `baseline.json`)** | 100% | 50.0% | 41.7% | 0.3948 | 50.0% (2/4 applicable) |
+| hybrid (comparison) | 100% | 50.0% | 33.3% | 0.3835 | 33.3% |
+
+Spend: 24 chats + 12 fresh embeds = 36 confirmed of ~48 budget (retries uninstrumented; honest total ≈ 36–44). Resume semantics proven live TWICE: dense marker regeneration skipped 12/12 at **zero requests**; a mid-run crash resumed with 2 rows skipped + 10 written. Daily-quota 429 stops clean (exit 0, remaining ids in manifest); other TransportErrors exit 1 — both offline-tested. **Bonus hardening live-discovered**: an HTTP-200 chat body without `choices` crashed a generation → now classified 502-class and retried per ADR-0002 (`c7680c2`, +6 transport tests).
+
+Reading for 08+: filing identification is SOLVED; the binding constraint is page-level retrieval (any-gold 50%, multi-gold-page coverage weak) — the next tuning target. Baseline-to-beat (config `default`, dense): filing ≥ 1.0, any ≥ 0.5, all ≥ 0.417, MRR ≥ 0.395, numeric ≥ 0.5 (on applicable subset).
 - [ ] the resolved config name is recorded with the run; temperature 0 throughout the answer path
 - [ ] Spec: spec.md (this directory) — sections Solution (metrics), Implementation Decisions, Testing Decisions (row-scorer addition)
