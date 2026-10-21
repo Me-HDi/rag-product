@@ -689,7 +689,8 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
     assert baseline["mode"] == "dense" and baseline["config"] == "testcfg"
     assert baseline["top_k"] == 3
     assert baseline["models"] == {"llm": "fake-chat", "embeddings": "fake-embed"}
-    assert baseline["csv"] == str(results_dir / "testcfg_dense.csv")
+    assert baseline["csv"] == str(results_dir / "testcfg_dense.csv").replace("\\", "/")
+    assert "\\" not in baseline["csv"]  # forward-slashed: the marker travels across OSes
     assert Path(baseline["csv"]).is_file() and Path(baseline["summary"]).is_file()
     assert baseline["metrics"]["questions"] == 3
     assert baseline["question_ids"] == ["fid_001", "fid_002", "fid_003"]

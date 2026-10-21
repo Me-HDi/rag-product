@@ -26,6 +26,7 @@ the configured key baked into its headers. Usage fields are summed into
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -92,11 +93,19 @@ class EndpointLLM:
         }
 
     def complete(self, prompt: str) -> str:
-        """Send the prompt through the chat route; return the answer text."""
+        """Send the prompt through the chat route; return the answer text.
+
+        A body WITHOUT `choices` — the upstream pool failing behind an HTTP 200
+        (observed live during the first hybrid eval run, 21 Oct 2026) — counts
+        as a transient upstream failure (ADR-0002: a fresh identical request
+        can plausibly survive) and is re-raised as a 502-class TransportError,
+        so the shared classifier retries it with backoff instead of leaking a
+        KeyError into the caller.
+        """
         payload = self.request_payload(prompt)
         for attempt in range(self.retries + 1):
             try:
-                response = self.transport(self.route, payload)
+                response = self._validated_transport(payload)
                 break
             except TransportError as error:
                 if not should_retry(error, attempt, self.retries):
@@ -114,6 +123,23 @@ class EndpointLLM:
             self.total_completion_tokens += int(usage["completion_tokens"])
         message = response["choices"][0]["message"]["content"]
         return message if message is not None else ""
+
+    def _validated_transport(self, payload: dict) -> Any:
+        """One transport call, then the body usability check that keeps the
+        no-choices shape inside the retry class (never a raw KeyError)."""
+        response = self.transport(self.route, payload)
+        choices = (
+            response.get("choices") if isinstance(response, Mapping)
+            else getattr(response, "choices", None)
+        )
+        if not choices:
+            body = (
+                json.dumps(response)[:300]
+                if isinstance(response, Mapping)
+                else str(response)[:300]
+            )
+            raise TransportError(502, f"chat body unusable (no choices): {body}")
+        return response
 
 
 def _llm_from_block(

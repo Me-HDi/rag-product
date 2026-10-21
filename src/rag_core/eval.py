@@ -546,6 +546,11 @@ def write_manifest(
     _write_json(path, data)
 
 
+def _artifact_path(results_dir: Path, name: str) -> str:
+    """The recorded artifact path, forward-slashed so the marker travels across OSes."""
+    return str(results_dir / name).replace("\\", "/")
+
+
 def write_baseline(
     results_dir: Path | str,
     *,
@@ -572,9 +577,9 @@ def write_baseline(
         "mode": mode,
         "top_k": top_k,
         "models": dict(models),
-        "csv": str(results_dir / f"{config_name}_{mode}.csv"),
-        "summary": str(results_dir / f"{config_name}_{mode}_summary.json"),
-        "manifest": str(results_dir / f"{config_name}_{mode}_manifest.json"),
+        "csv": _artifact_path(results_dir, f"{config_name}_{mode}.csv"),
+        "summary": _artifact_path(results_dir, f"{config_name}_{mode}_summary.json"),
+        "manifest": _artifact_path(results_dir, f"{config_name}_{mode}_manifest.json"),
         "question_ids": list(question_ids),
         "metrics": dict(summary.get("overall") or {}),
         "note": (

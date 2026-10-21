@@ -173,6 +173,44 @@ class TestRateLimitBackoff:
         assert box.value.status == 400
         assert sleeps == []  # no retry: a client error is a dead end, not a flake
 
+    def test_http_200_without_choices_is_a_transient_failure_retried(self):
+        """The live failure class (eval hybrid run, 21 Oct 2026): the pool fails behind
+        an HTTP 200 with no `choices` — classified transient (ADR-0002), retried."""
+        sleeps: list[float] = []
+        calls = {"n": 0}
+
+        def unusable_then_good(url: str, payload: dict) -> dict:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"error": {"message": "Failed to generate completions", "code": 502}}
+            return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+
+        adapter = llm.EndpointLLM(
+            "https://host.example/api/v1", "m", transport=unusable_then_good,
+            sleeper=sleeps.append,
+        )
+
+        assert adapter.complete("q") == "ok"
+        assert sleeps == [2.0]  # the unusable body cost one backoff, not a crash
+
+    def test_http_200_without_choices_exhausted_raises_transport_error(self):
+        sleeps: list[float] = []
+
+        def always_unusable(url: str, payload: dict) -> dict:
+            return {"error": {"message": "pool down"}}
+
+        adapter = llm.EndpointLLM(
+            "https://host.example/api/v1", "m", transport=always_unusable, retries=2,
+            sleeper=sleeps.append,
+        )
+
+        with pytest.raises(llm.TransportError) as box:
+            adapter.complete("q")
+
+        assert box.value.status == 502  # 502-CLASS: routed through the shared classifier
+        assert "no choices" in box.value.detail
+        assert sleeps == [2.0, 4.0]
+
     def test_daily_quota_429s_are_not_retried(self):
         """A per-day 429 has no future within seconds — never burn request budget on sleep."""
         sleeps: list[float] = []
