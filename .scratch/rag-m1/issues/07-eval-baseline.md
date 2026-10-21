@@ -4,7 +4,14 @@
 
 **Blocked by:** 06 (answer path), 05 (page metrics gated on confirmed offset), 04 (retrieval — satisfied through 06's chain).
 
-**Status:** ready-for-agent
+**Status:** claimed
+
+### 21 Oct 2026 — claimed (orchestrator)
+
+- **Budget reality (user declines OpenRouter credits):** full 74-Q × 2-mode eval = ~222 free-tier requests (74 query embeds + 148 chats) ≈ 4.5 daily windows of 50. Today (~48 remaining after probe): the runner + seam tests (free) + a **deterministic stratified 12-Question day-1 sample** (≈36 requests, committed id list) — dense sample run stored as the official baseline, hybrid as comparison. The runner must be append-only + **resumable**: rows keyed `(financebench_id, mode)`, existing rows skipped, a daily-quota 429 stops cleanly keeping artifacts. Full coverage extends across future days on user "continue eval" pings (or credits).
+- ADR-0002 (transient 5xx retries) is live to protect rows mid-run; the daily-429 stop path is seam-tested, not burned live.
+- Multi-number gold answers exist in the eval set (e.g. 3M capex-intensity carries 3 numbers) — the numeric-match rule must define such cases and be tested.
+- ragas stays OUT of this ticket (it is ticket 08's slice).
 
 - [ ] eval CLI `run --config <name>` produces the per-Question CSV with the full column contract and the type-broken printed summary for both dense and hybrid runs
 - [ ] the eval row-scorer pure function is tested (any/all gold-page hit@k, page MRR)
