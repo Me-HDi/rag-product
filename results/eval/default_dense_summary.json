@@ -2,51 +2,51 @@
   "config": "default",
   "mode": "dense",
   "top_k": 8,
-  "rows": 12,
+  "rows": 39,
   "by_question_type": {
     "domain-relevant": {
-      "questions": 8,
+      "questions": 27,
       "filing_hit": 1.0,
-      "any_gold_page_hit": 0.5,
-      "all_gold_pages_hit": 0.5,
-      "page_mrr": 0.49405,
-      "page_mrr_ranked": 4,
-      "numeric_match": 0.5,
-      "numeric_applicable": 4,
-      "numeric_na": 4
+      "any_gold_page_hit": 0.2962962962962963,
+      "all_gold_pages_hit": 0.2962962962962963,
+      "page_mrr": 0.584525,
+      "page_mrr_ranked": 8,
+      "numeric_match": 0.4444444444444444,
+      "numeric_applicable": 9,
+      "numeric_na": 18
     },
     "metrics-generated": {
-      "questions": 1,
+      "questions": 2,
       "filing_hit": 1.0,
       "any_gold_page_hit": 1.0,
       "all_gold_pages_hit": 0.0,
-      "page_mrr": 0.25,
-      "page_mrr_ranked": 1,
+      "page_mrr": 0.625,
+      "page_mrr_ranked": 2,
       "numeric_match": null,
       "numeric_applicable": 0,
-      "numeric_na": 1
+      "numeric_na": 2
     },
     "novel-generated": {
-      "questions": 3,
+      "questions": 10,
       "filing_hit": 1.0,
-      "any_gold_page_hit": 0.3333333333333333,
-      "all_gold_pages_hit": 0.3333333333333333,
-      "page_mrr": 0.1429,
-      "page_mrr_ranked": 1,
-      "numeric_match": null,
-      "numeric_applicable": 0,
-      "numeric_na": 3
+      "any_gold_page_hit": 0.3,
+      "all_gold_pages_hit": 0.3,
+      "page_mrr": 0.28096666666666664,
+      "page_mrr_ranked": 3,
+      "numeric_match": 0.6666666666666666,
+      "numeric_applicable": 3,
+      "numeric_na": 7
     }
   },
   "overall": {
-    "questions": 12,
+    "questions": 39,
     "filing_hit": 1.0,
-    "any_gold_page_hit": 0.5,
-    "all_gold_pages_hit": 0.4166666666666667,
-    "page_mrr": 0.39485,
-    "page_mrr_ranked": 6,
+    "any_gold_page_hit": 0.3333333333333333,
+    "all_gold_pages_hit": 0.28205128205128205,
+    "page_mrr": 0.5206999999999999,
+    "page_mrr_ranked": 13,
     "numeric_match": 0.5,
-    "numeric_applicable": 4,
-    "numeric_na": 8
+    "numeric_applicable": 12,
+    "numeric_na": 27
   }
 }
