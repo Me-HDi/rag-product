@@ -2,47 +2,48 @@
 
 The eval ledger (`results/eval/*.csv`, `stage_logs.jsonl`) records each retrieval's
 identity (rank + doc_name + served page) but not the chunk bodies. This tool
-reconstructs the full chunks for one eval Question:
+reconstructs the full chunks for one eval Question by running the repo's own
+retrieval engine (`rag_core.retrieval.Retriever`) EXACTLY as the eval pipeline
+does — same config, same alias, same fusion — in BOTH modes:
 
-1. the question text comes from `data/eval_set.json`;
-2. its dense vector is replayed from `data/embed_cache.jsonl` (key
-   `sha256(model + "\\0" + text)` — the same key every adapter uses), so NO
-   embedding request is spent for a question the eval already answered;
-3. one LOCAL Qdrant `query_points` call against the `docs_active` alias returns
-   the deterministic top-k list with payloads (score, doc, page, section_path,
-   text).
+- **dense**: the query is embedded through the active embeddings adapter, whose
+  EmbedCache replays every question the eval already asked — zero hosted calls;
+- **hybrid**: the same cached dense vector PLUS the client-side BM25 sparse
+  vector (local `Qdrant/bm25` with IDF — never an HTTP call), fused through the
+  same Query API prefetch + RRF the eval run used.
 
-Determinism: replay answers match the eval-time retrieval while the collection
-is stable (no re-ingest, no model swap, same alias target). Scores are recomputed
-live — they were never stored. Nothing touches the hosted endpoint: this tool
-is safe without quota.
+Scores are recomputed live — they were never stored. Determinism and its one
+known limit: the replay is run-to-run stable; dense matches the ledger exactly
+(compare with `--verify` against the `results/eval/<config>_<mode>.csv`
+fingerprint of the chosen mode's run). Hybrid additionally has EQUAL fused RRF
+scores, and Qdrant may order equal-score candidates differently across service
+restarts — the tool reports this as SET-MATCH (same chunks, different order inside
+one tie group); rank-blind metrics (any/all hit@k) are unaffected there, and only
+page-MRR can shift within such a group.
 
 Usage:
     uv run python replay_chunks_per_question.py financebench_id_01198
-    uv run python replay_chunks_per_question.py financebench_id_00678 --limit 8 --verify
+    uv run python replay_chunks_per_question.py financebench_id_00678 --mode hybrid --verify
 
 `--verify` cross-checks the replay against the (rank, doc, page) fingerprint the
-ledger recorded for that Question in the dense-run CSV.
+ledger recorded for that Question in the `results/eval/<config>_<mode>.csv` row.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
-import yaml  # repo dependency; mirrors how the adapters read the active model
+from rag_core.config import load_config
+from rag_core.retrieval import retriever_from_config
 
-QDRANT_URL = "http://localhost:6333"
+RESULTS_EVAL_DIR = Path("results") / "eval"
 EVAL_SET_PATH = Path("data/eval_set.json")
-EMBED_CACHE_PATH = Path("data/embed_cache.jsonl")
-CONFIG_PATH = Path("configs/default.yaml")
-DENSE_CSV_PATH = Path("results/eval/default_dense.csv")
-DEFAULT_ALIAS = "docs_active"
+MODES = ("dense", "hybrid")
+DEFAULT_CONFIG = "default"
 DEFAULT_LIMIT = 8
 
 
@@ -56,34 +57,14 @@ def load_question_text(financebench_id: str) -> str:
     return str(question["question"])
 
 
-def embeddings_model() -> str:
-    """The ACTIVE embedding model id (the same string the cache keys embed)."""
-    config = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
-    return str(config["embeddings"]["model"])
-
-
-def cached_dense_vector(question_text: str, model: str) -> list[float]:
-    """The Question's cached dense vector, or a clear error — never an API call."""
-    key = hashlib.sha256((model + "\0" + question_text).encode("utf-8")).hexdigest()
-    with EMBED_CACHE_PATH.open(encoding="utf-8") as cache:
-        for line in cache:
-            entry = json.loads(line)
-            if entry["key"] == key:
-                vector = entry["v"]
-                if isinstance(vector, list) and vector:
-                    return vector
-                break
-    raise SystemExit(
-        "no cached embedding for this question text — replay impossible without "
-        "spending quota; run one dense ask for it first"
-    )
-
-
-def stored_fingerprint(financebench_id: str) -> list[tuple[int, str, int]] | None:
-    """The ledger's recorded (rank, doc, page) fingerprint from the dense CSV."""
-    if not DENSE_CSV_PATH.exists():
+def stored_fingerprint(
+    financebench_id: str, *, config_name: str, mode: str
+) -> list[tuple[int, str, int]] | None:
+    """The ledger's recorded (rank, doc, page) fingerprint for this mode's run."""
+    csv_path = RESULTS_EVAL_DIR / f"{config_name}_{mode}.csv"
+    if not csv_path.exists():
         return None
-    with DENSE_CSV_PATH.open(encoding="utf-8") as handle:
+    with csv_path.open(encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
             if row["financebench_id"] != financebench_id:
                 continue
@@ -96,19 +77,6 @@ def stored_fingerprint(financebench_id: str) -> list[tuple[int, str, int]] | Non
     return None
 
 
-def top_chunks(vector: list[float], *, alias: str, limit: int) -> list[dict]:
-    """The deterministic top-k list from Qdrant, payloads in (local, zero cost)."""
-    request = urllib.request.Request(
-        f"{QDRANT_URL}/collections/{alias}/points/query",
-        json.dumps(
-            {"query": vector, "using": "dense", "limit": limit, "with_payload": True}
-        ).encode(),
-        {"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read())["result"]["points"]
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -118,8 +86,11 @@ def main() -> int:
         "financebench_id",
         help="eval Question to replay, e.g. financebench_id_00678",
     )
+    parser.add_argument(
+        "--mode", default="dense", choices=MODES, help="retrieval mode (default dense)"
+    )
     parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="chunks (default 8)")
-    parser.add_argument("--alias", default=DEFAULT_ALIAS, help=f"alias (default {DEFAULT_ALIAS})")
+    parser.add_argument("--config", default=DEFAULT_CONFIG, help="config name (default 'default')")
     parser.add_argument(
         "--verify",
         action="store_true",
@@ -130,32 +101,39 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     question_text = load_question_text(args.financebench_id)
-    model = embeddings_model()
-    vector = cached_dense_vector(question_text, model)
-    chunks = top_chunks(vector, alias=args.alias, limit=args.limit)
+    config = load_config(args.config)
+    retriever = retriever_from_config(config)
+    chunks = retriever.retrieve(question_text, mode=args.mode, top_k=args.limit)
 
-    print(f"replay: {args.financebench_id} | model {model} | dims {len(vector)} (cache replay)")
-    for rank, point in enumerate(chunks, start=1):
-        payload = point["payload"]
-        section = payload.get("section_path", [])
+    print(f"replay: {args.financebench_id} | mode {args.mode} | config {args.config} | 0 requests")
+    for rank, chunk in enumerate(chunks, start=1):
+        section = chunk.section_path
         section = ".".join(section) if isinstance(section, list) else str(section)
-        doc = payload["doc_name"]
-        page = payload["page"]
-        print(f"{rank}. score={point['score']:.4f} {doc} p{page} | {section}")
-        text = payload.get("text", "")
-        print("\n    " + "\n    ".join(text.splitlines()) + "\n")
+        score = f"{chunk.score:.4f}" if chunk.score is not None else "-"
+        print(f"{rank}. score={score} {chunk.doc_name} p{chunk.page} | {section}")
+        print("\n    " + "\n    ".join(chunk.text.splitlines()) + "\n")
 
     if args.verify:
-        stored = stored_fingerprint(args.financebench_id)
+        stored = stored_fingerprint(args.financebench_id, config_name=args.config, mode=args.mode)
         if stored is None:
-            print("verify: no ledger row for this Question — nothing to compare")
+            print("verify: no ledger row for this Question/mode — nothing to compare")
         else:
             replay = [
-                (rank, point["payload"]["doc_name"], point["payload"]["page"])
-                for rank, point in enumerate(chunks, start=1)
+                (rank, chunk.doc_name, chunk.page) for rank, chunk in enumerate(chunks, start=1)
             ]
-            status = "MATCH" if replay == stored[: len(replay)] else "DRIFT"
-            print(f"verify: {status} | ledger recorded {stored}")
+            replay_pairs = sorted((doc, page) for _, doc, page in replay)
+            stored_pairs = sorted((doc, page) for _, doc, page in stored)
+            if replay == stored[: len(replay)]:
+                print("verify: EXACT-MATCH (identical ranks, order included)")
+            elif replay_pairs == stored_pairs:
+                print(
+                    "verify: SET-MATCH — same chunks, different order. RRF fusion ties "
+                    "(equal fused scores) may resolve in a different order across Qdrant "
+                    "restarts; rank-blind metrics (any/all hit@k) are unaffected, "
+                    "rank-sensitive MRR can shift within one tie group."
+                )
+            else:
+                print(f"verify: DRIFT | ledger recorded {stored}")
 
     return 0
 
