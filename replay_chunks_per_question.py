@@ -142,7 +142,8 @@ def main() -> int:
         doc = payload["doc_name"]
         page = payload["page"]
         print(f"{rank}. score={point['score']:.4f} {doc} p{page} | {section}")
-        print(f"    {payload.get('text', '')[:180].replace(chr(10), ' ')}")
+        text = payload.get("text", "")
+        print("\n    " + "\n    ".join(text.splitlines()) + "\n")
 
     if args.verify:
         stored = stored_fingerprint(args.financebench_id)
