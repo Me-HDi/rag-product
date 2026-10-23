@@ -2,51 +2,51 @@
   "config": "default",
   "mode": "hybrid",
   "top_k": 8,
-  "rows": 12,
+  "rows": 52,
   "by_question_type": {
     "domain-relevant": {
-      "questions": 8,
-      "filing_hit": 1.0,
-      "any_gold_page_hit": 0.5,
-      "all_gold_pages_hit": 0.375,
-      "page_mrr": 0.41905,
-      "page_mrr_ranked": 4,
-      "numeric_match": 0.3333333333333333,
-      "numeric_applicable": 3,
-      "numeric_na": 5
+      "questions": 36,
+      "filing_hit": 0.9722222222222222,
+      "any_gold_page_hit": 0.3611111111111111,
+      "all_gold_pages_hit": 0.25,
+      "page_mrr": 0.33223846153846154,
+      "page_mrr_ranked": 13,
+      "numeric_match": 0.4166666666666667,
+      "numeric_applicable": 12,
+      "numeric_na": 24
     },
     "metrics-generated": {
-      "questions": 1,
+      "questions": 2,
       "filing_hit": 1.0,
       "any_gold_page_hit": 1.0,
       "all_gold_pages_hit": 0.0,
-      "page_mrr": 0.125,
-      "page_mrr_ranked": 1,
+      "page_mrr": 0.3125,
+      "page_mrr_ranked": 2,
       "numeric_match": null,
       "numeric_applicable": 0,
-      "numeric_na": 1
+      "numeric_na": 2
     },
     "novel-generated": {
-      "questions": 3,
-      "filing_hit": 1.0,
-      "any_gold_page_hit": 0.3333333333333333,
-      "all_gold_pages_hit": 0.3333333333333333,
-      "page_mrr": 0.5,
-      "page_mrr_ranked": 1,
-      "numeric_match": null,
-      "numeric_applicable": 0,
-      "numeric_na": 3
+      "questions": 14,
+      "filing_hit": 0.9285714285714286,
+      "any_gold_page_hit": 0.35714285714285715,
+      "all_gold_pages_hit": 0.35714285714285715,
+      "page_mrr": 0.31858,
+      "page_mrr_ranked": 5,
+      "numeric_match": 0.3333333333333333,
+      "numeric_applicable": 6,
+      "numeric_na": 8
     }
   },
   "overall": {
-    "questions": 12,
-    "filing_hit": 1.0,
-    "any_gold_page_hit": 0.5,
-    "all_gold_pages_hit": 0.3333333333333333,
-    "page_mrr": 0.38353333333333334,
-    "page_mrr_ranked": 6,
-    "numeric_match": 0.3333333333333333,
-    "numeric_applicable": 3,
-    "numeric_na": 9
+    "questions": 52,
+    "filing_hit": 0.9615384615384616,
+    "any_gold_page_hit": 0.38461538461538464,
+    "all_gold_pages_hit": 0.2692307692307692,
+    "page_mrr": 0.32685,
+    "page_mrr_ranked": 20,
+    "numeric_match": 0.3888888888888889,
+    "numeric_applicable": 18,
+    "numeric_na": 34
   }
 }
