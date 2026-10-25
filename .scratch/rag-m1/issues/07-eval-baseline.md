@@ -18,7 +18,7 @@
 - [x] eval CLI `run --config <name>` produces the per-Question CSV with the full column contract and the type-broken printed summary for both dense and hybrid runs
 - [x] the eval row-scorer pure function is tested (any/all gold-page hit@k, page MRR)
 - [x] numeric match tested: relative tolerance (default 1%), unit/rounding normalization
-- [ ] `--limit` produces a valid partial run; full run covers all 74 eval-set Questions *— runner covers the full set; the live full run is STAGED across free daily windows (quota): **day-1** = stratified 12-Q sample; **day-2** = +27 dense rows → dense 39/74, hybrid 12/74; **day-3** (23 Oct) = hybrid pass +40 rows → hybrid 52/74; **day-4** (24 Oct) = dense pass +34 rows until clean stop → **dense 73/74** (only `financebench_id_00566` left), hybrid 52/74. All 23 remaining rows have dense rows → embeds are free cache replays; ≈ 23 chats ≈ 1 window. Resume any day: `uv run python -m apps.eval run --config default --mode both`.*
+- [x] `--limit` produces a valid partial run; full run covers all 74 eval-set Questions *— runner covers the full set; the live full run was STAGED across free daily windows (quota): **day-1** = stratified 12-Q sample; **day-2** = +27 dense rows → dense 39/74, hybrid 12/74; **day-3** (23 Oct) = hybrid pass +40 rows → hybrid 52/74; **day-4** (24 Oct) = dense pass +34 rows → dense 73/74; **day-5** (25 Oct) = **COMPLETE — dense 74/74, hybrid 74/74**, baseline re-marked on the full dense run at zero requests (74 skipped as already scored).*
 - [x] the dense run is saved and marked as the official baseline-to-beat; results CSVs are committed
 - [x] the resolved config name is recorded with the run; temperature 0 throughout the answer path
 - [x] Spec: spec.md (this directory) — sections Solution (metrics), Implementation Decisions, Testing Decisions (row-scorer addition)
@@ -37,5 +37,15 @@ Branch `feat/07-eval-baseline`, merged to `milestone-1` (merge `21acfb2`, code t
 Spend: 24 chats + 12 fresh embeds = 36 confirmed of ~48 budget (retries uninstrumented; honest total ≈ 36–44). Resume semantics proven live TWICE: dense marker regeneration skipped 12/12 at **zero requests**; a mid-run crash resumed with 2 rows skipped + 10 written. Daily-quota 429 stops clean (exit 0, remaining ids in manifest); other TransportErrors exit 1 — both offline-tested. **Bonus hardening live-discovered**: an HTTP-200 chat body without `choices` crashed a generation → now classified 502-class and retried per ADR-0002 (`c7680c2`, +6 transport tests).
 
 Reading for 08+: filing identification is SOLVED; the binding constraint is page-level retrieval (any-gold 50%, multi-gold-page coverage weak) — the next tuning target. Baseline-to-beat (config `default`, dense): filing ≥ 1.0, any ≥ 0.5, all ≥ 0.417, MRR ≥ 0.395, numeric ≥ 0.5 (on applicable subset).
-- [ ] the resolved config name is recorded with the run; temperature 0 throughout the answer path
-- [ ] Spec: spec.md (this directory) — sections Solution (metrics), Implementation Decisions, Testing Decisions (row-scorer addition)
+
+### 25 Oct 2026 — Full-population completion (orchestrator)
+
+The staged run is complete: **dense 74/74, hybrid 74/74** (`e384e87`) after 5 free windows. The 12-Q sample numbers above (any ≥ 0.5 etc.) were a staging artifact and are SUPERSEDED — the OFFICIAL marked `baseline.json` is now the full dense-74 run (re-marked offline, 74 skipped at zero requests):
+
+| mode (n=74) | filing | any_pg | all_pg | page_mrr | numeric |
+|---|---|---|---|---|---|
+| dense (baseline-to-beat) | 97.3% | 39.2% | 31.1% | 0.4766 | 52.2% (24/46 applicable) |
+| hybrid (comparison) | 95.9% | 39.2% | 29.7% | 0.3855 | 41.7% (20/48 applicable) |
+
+Matched-pairs reading (74 rows): dense and hybrid are **tied on gold-page discovery** (any 39.2%/39.2%; paired wins 11 vs 11) and filing-ID (±2 rows); dense wins rank quality (MRR +0.036/row; better rank on 22 vs 15 rows) and numeric (10/20 vs 9/20 adjudicable); hybrid escapes to answering more (insufficient 54.1% vs 60.8%) without higher correctness. Top-8 noise: dense gold-doc slots 75.2% / foreign 14.0% (24/74 rows), hybrid 64.2% / foreign 24.3% (41/74 rows) — hybrid's BM25 recall costs slot precision; a reranker or synthetic filter is the conversion lever if any/all are to be pushed further. The open text-level question (does a retrieved chunk actually CONTAIN the evidence) is ticket 10's slice.
+
