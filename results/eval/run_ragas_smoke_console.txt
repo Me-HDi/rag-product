@@ -1,0 +1,13 @@
+== eval run ÔÇö config=default | mode=dense | ids in play: 1 (previously scored: 1; to answer: 0) ==
+== eval summary ÔÇö config=default | mode=dense | top_k=8 | csv rows: 74 ==
+question_type          n   filing   any_pg   all_pg  page_mrr  numeric numeric_na
+domain-relevant       41    97.6%    26.8%    24.4%    0.5312    54.5%         30
+metrics-generated      3   100.0%   100.0%     0.0%    0.4722        -          3
+novel-generated       30    96.7%    50.0%    43.3%    0.4374    50.0%         18
+overall               74    97.3%    39.2%    31.1%    0.4766    52.2%         51
+done ÔÇö 0 rows written, 1 skipped as already scored (key: financebench_id + mode).
+== ragas pass ÔÇö config=default | mode=dense | ledger rows: 1 (previously judged: 0; to judge: 1) ==
+[ 1/1] financebench_id_00215 | domain-relevant | replay exact | faith 0.8462 | recall 0.0000 | prec 0.0000
+== ragas ÔÇö rows judged so far: 1 ==
+domain-relevant         1 faith  84.6% recall   0.0% prec   0.0% | rank counts 1/1 (faith/prec) | replay e/s/d 1/0/0
+overall                 1 faith  84.6% recall   0.0% prec   0.0% | rank counts 1/1 (faith/prec) | replay e/s/d 1/0/0

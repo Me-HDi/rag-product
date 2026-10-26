@@ -1,0 +1,2 @@
+financebench_id,mode,config,question,type,faithfulness,context_recall,context_precision,context_replay
+financebench_id_00215,dense,default,Is Verizon a capital intensive business based on FY 2022 data?,domain-relevant,0.8462,0.0000,0.0000,exact

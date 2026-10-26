@@ -48,5 +48,54 @@
     "numeric_match": 0.5217391304347826,
     "numeric_applicable": 23,
     "numeric_na": 51
+  },
+  "ragas": {
+    "rows": 1,
+    "by_question_type": {
+      "domain-relevant": {
+        "faithfulness": {
+          "mean": 0.8462,
+          "ranked": 1,
+          "na": 0
+        },
+        "context_recall": {
+          "mean": 0.0,
+          "ranked": 1,
+          "na": 0
+        },
+        "context_precision": {
+          "mean": 0.0,
+          "ranked": 1,
+          "na": 0
+        },
+        "context_replay": {
+          "exact": 1,
+          "set": 0,
+          "drift": 0
+        }
+      }
+    },
+    "overall": {
+      "faithfulness": {
+        "mean": 0.8462,
+        "ranked": 1,
+        "na": 0
+      },
+      "context_recall": {
+        "mean": 0.0,
+        "ranked": 1,
+        "na": 0
+      },
+      "context_precision": {
+        "mean": 0.0,
+        "ranked": 1,
+        "na": 0
+      },
+      "context_replay": {
+        "exact": 1,
+        "set": 0,
+        "drift": 0
+      }
+    }
   }
 }
