@@ -306,7 +306,7 @@ class TestConfigBuilders:
         assert serving.model == "nvidia/nemotron-3.5-super-vl:free"
         assert serving.base_url == "https://openrouter.ai/api/v1"
         judge = llm.judge_llm_from_config(config)
-        assert judge.model == "minimax/minimax-m3.1-flash:free"
+        assert judge.model == "cohere/north-mini-code:free"  # the live free judge (ticket 08 smoke)
 
 
 class TestRetriedTransportStaysOffTheNetworkUntilAsked:

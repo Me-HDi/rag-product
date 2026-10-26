@@ -607,6 +607,8 @@ def run_eval(
     retriever: Any | None = None,
     mark_baseline: bool = False,
     now: Callable[[], datetime] | None = None,
+    ragas: bool = False,
+    judge_factory: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Run the eval set (or the selected ids) per mode; write artifacts; return outcomes.
 
@@ -620,6 +622,14 @@ def run_eval(
     pipeline's `answer` by default; tests inject fakes. The retriever is built
     once from config for the live path (one embedder, one cache) and injected
     into every call.
+
+    With `ragas=True` every mode's completed ledger extends with the three
+    judged ragas metrics (`rag_core.judging`, ticket 08): chunks replayed
+    offline from the embed cache, judged per row through the config's OWN
+    `eval.judge_llm` block, appended to a per-(config, mode) ragas sidecar CSV
+    keyed by (financebench_id, mode) — resumable the same way. The pass
+    record rides on each mode's run outcome under `ragas`; a daily-quota 429
+    there stops the judging cleanly (exit stays 0 per the CLI mapping).
     """
     questions = json.loads(Path(eval_set_path).read_text(encoding="utf-8"))
     ids, by_id = select_identities(questions, ids_file=ids_file, limit=limit)
@@ -672,6 +682,19 @@ def run_eval(
             question_ids=primary["ids_in_play"],
             now=now,
         )
+    if ragas:
+        from rag_core import judging
+
+        for mode, outcome in zip(modes, outcomes):
+            outcome["ragas"] = judging.run_ragas(
+                config,
+                mode=mode,
+                ids=ids,
+                results_dir=results_dir,
+                retriever=engine,
+                judge_factory=judge_factory,
+                now=now,
+            )
     return {
         "config": str(config.name),
         "models": models,

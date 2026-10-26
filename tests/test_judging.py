@@ -1,0 +1,788 @@
+"""Ticket 08: the ragas judging layer — bridge, engine, artifacts, pass runner.
+
+All offline: the openai SDK exceptions a judge call can raise are CONSTRUCTED
+locally and fed through the bridge (never sent), ragas/instructor are imported
+for real (offline-safe imports), and the pass seam is `rag_core.judging.run_ragas`
+via `rag_core.eval.run_eval(ragas=True)` with a canned-answer base pass, a replay
+retriever fake, and an injected judge engine — the same seams `eval run --ragas`
+wires for the live path.
+"""
+
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import openai
+import pytest
+from instructor.v2.core.errors import InstructorRetryException
+from openai import AsyncOpenAI
+
+from rag_core import eval as eval_module
+from rag_core import judging
+from rag_core.config import Config
+from rag_core.embeddings import TransportError
+from rag_core.interfaces import Chunk
+from tests.test_eval import (
+    ANSWERS,
+    ScriptedAnswer,
+    make_config,
+    tmp_eval_set,
+)
+
+VERDICTS = {"faithfulness": 0.8, "context_recall": 0.4, "context_precision": 1.0}
+
+JUDGE_BLOCK = {
+    "base_url": "https://openrouter.ai/api",
+    "model": "minimax/minimax-m3.1-flash:free",
+    "api_key": "test-key",
+    "retries": 2,
+    "timeout": 5.0,
+}
+
+
+def judge_config() -> Config:
+    """A config whose judge block carries its OWN endpoint (never serving.llm's)."""
+    return make_config(eval={"judge_llm": dict(JUDGE_BLOCK)})
+
+
+# --- fakes ---------------------------------------------------------------------
+
+
+class FakeJudge:
+    """Fake judge engine: canned verdicts per row, an exact stop raise when scripted."""
+
+    def __init__(self, verdicts=None, error=None, error_on_row=None):
+        self.model = "fake-judge"
+        self.verdicts = dict(verdicts or VERDICTS)
+        self.error = error
+        self.error_on_row = error_on_row  # 1-based index within the judged order
+        self.calls = 0  # rows scored (the real bridge counts HTTP attempts instead)
+        self.retries = 0
+        self.scored: list[dict[str, Any]] = []
+
+    async def score(self, *, user_input, response, retrieved_contexts, reference):
+        self.calls += 1
+        self.scored.append(
+            {
+                "user_input": user_input,
+                "response": response,
+                "retrieved_contexts": list(retrieved_contexts),
+                "reference": reference,
+            }
+        )
+        if self.error is not None and self.error_on_row is not None:
+            if self.calls >= self.error_on_row:
+                raise self.error
+        return dict(self.verdicts)
+
+
+def chunks(pairs, *, text=None):
+    """Chunk list from (doc, served page) pairs — replay-style fake retrieval."""
+    return [
+        Chunk(
+            doc_id=f"{doc}-{page}",
+            doc_name=doc,
+            page=page,
+            section_path=[],
+            chunk_hash=f"{doc}{page}",
+            text=(text or f"context {doc} page {page}"),
+        )
+        for doc, page in pairs
+    ]
+
+
+class ReplayRetriever:
+    """Fake `retriever.retrieve` seam: canned Chunk lists by question text."""
+
+    def __init__(self, chunks_by_question):
+        self.chunks = chunks_by_question
+        self.calls: list[dict[str, Any]] = []
+
+    def retrieve(self, question, *, mode, top_k):
+        self.calls.append({"question": question, "mode": mode, "top_k": top_k})
+        return list(self.chunks[question])
+
+
+def base_retriever() -> ReplayRetriever:
+    """Chunks Matching the canned Answers' sources rank-for-rank (replays EXACT)."""
+    by_question = {}
+    for qtext, answer in ANSWERS.items():
+        pairs = [(str(item["doc_name"]), int(item["page"])) for item in answer.sources]
+        by_question[qtext] = chunks(pairs)
+    return ReplayRetriever(by_question)
+
+
+def sleeper_recorder():
+    """The fake `asyncio.sleep`: records the backoffs, returns instantly."""
+    slept: list[float] = []
+
+    async def sleeper(seconds: float) -> None:
+        slept.append(seconds)
+
+    return slept, sleeper
+
+
+def httpx_response(status: int, body: Any = None) -> httpx.Response:
+    """A local httpx.Response standing in for the judge endpoint's reply."""
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+    if body is None:
+        return httpx.Response(status, request=request)
+    return httpx.Response(status, request=request, json=body)
+
+
+# --- the bridge: openai-SDK exception → shared TransportError -------------------
+
+
+def test_bridge_maps_daily_quota_429_keeping_the_per_day_detail():
+    error = judging._bridge_transport_error(
+        openai.RateLimitError(
+            "rate limited",
+            response=httpx_response(429, {"error": {"usage": {"per-day": "limit"}}}),
+            body={"error": {"usage": {"per-day": "limit"}}},
+        )
+    )
+    assert error.status == 429
+    assert "per-day" in error.detail  # the classifier's daily-quota read survives
+
+
+def test_bridge_maps_timeout_to_408_and_connection_failure_to_502():
+    assert judging._bridge_transport_error(
+        openai.APITimeoutError(request=httpx.Request("POST", "https://x"))
+    ).status == 408
+    connection = judging._bridge_transport_error(
+        openai.APIConnectionError(request=httpx.Request("POST", "https://x"))
+    )
+    assert connection.status == 502
+
+
+def test_bridge_keeps_the_status_and_the_body_json_in_the_detail():
+    error = judging._bridge_transport_error(
+        openai.InternalServerError(
+            "upstream exploded",
+            response=httpx_response(503, {"error": "maintenance"}),
+            body={"error": "maintenance"},
+        )
+    )
+    assert error.status == 503
+    assert "upstream exploded" in error.detail
+    assert "maintenance" in error.detail  # body JSON travels with the detail
+
+
+def test_bridge_retries_a_burst_429_with_shared_backoff_and_counts_every_attempt():
+    slept, sleeper = sleeper_recorder()
+    seen_kwargs: list[dict[str, Any]] = []
+
+    async def real_create(**kwargs):
+        seen_kwargs.append(kwargs)
+        if len(seen_kwargs) < 3:
+            raise openai.RateLimitError(
+                "rate limited", response=httpx_response(429), body=None
+            )
+        return SimpleNamespace(choices=[SimpleNamespace(message=None)])
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=2, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+
+    async def call():
+        return await completions.create(
+            model="judge-model", messages=[{"role": "user", "content": "q"}]
+        )
+
+    body = _run(call())
+    assert body.choices  # the 3rd attempt succeeded
+    assert slept == [2.0, 4.0]  # the shared exponential backoff (2s, 4s…)
+    assert completions._counters == {"judge_calls": 3, "judge_retries": 2}
+    assert seen_kwargs == [
+        {"model": "judge-model", "messages": [{"role": "user", "content": "q"}]}
+    ] * 3  # every attempt forwards the SAME completion request
+
+
+def test_bridge_raises_the_daily_quota_429_immediately_without_a_sleep():
+    slept, sleeper = sleeper_recorder()
+
+    async def real_create(**kwargs):
+        raise openai.RateLimitError(
+            "quota exceeded",
+            response=httpx_response(429, {"error": {"usage": {"per-day": "limit"}}}),
+            body={"error": {"usage": {"per-day": "limit"}}},
+        )
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=3, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+    with pytest.raises(TransportError) as raised:
+        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
+    assert raised.value.status == 429 and "per-day" in raised.value.detail
+    assert slept == []  # no time bought back-off a daily quota
+    assert completions._counters == {"judge_calls": 1, "judge_retries": 0}
+
+
+def test_bridge_exhausts_the_transient_budget_then_raises():
+    slept, sleeper = sleeper_recorder()
+
+    async def real_create(**kwargs):
+        raise openai.InternalServerError(
+            "upstream", response=httpx_response(500), body=None
+        )
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=2, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+    with pytest.raises(TransportError) as raised:
+        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
+    assert raised.value.status == 500
+    assert slept == [2.0, 4.0]  # all in-budget backoffs paid
+    assert completions._counters == {"judge_calls": 3, "judge_retries": 2}
+
+
+def test_bridge_treats_an_http_200_without_choices_as_a_502_and_retries():
+    slept, sleeper = sleeper_recorder()
+    responses = iter([SimpleNamespace(choices=None), SimpleNamespace(choices=["ok"])])
+
+    async def real_create(**kwargs):
+        return next(responses)
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=1, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+    body = _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
+    assert body.choices == ["ok"]
+    assert slept == [2.0]  # the unusable body bought one backoff, not a new taxonomy
+    assert completions._counters == {"judge_calls": 2, "judge_retries": 1}
+
+
+def test_bridge_never_retries_a_client_error():
+    slept, sleeper = sleeper_recorder()
+
+    async def real_create(**kwargs):
+        raise openai.BadRequestError(
+            "bad request", response=httpx_response(400, {"error": "bad"}), body=None
+        )
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=3, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+    with pytest.raises(TransportError) as raised:
+        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
+    assert raised.value.status == 400
+    assert slept == [] and completions._counters == {"judge_calls": 1, "judge_retries": 0}
+
+
+def _run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+# --- the judge client: a real AsyncOpenAI whose chat route is bridged -----------
+
+
+def test_judge_client_is_a_real_async_openai_with_sdk_retries_off():
+    client = judging.JudgeClient("https://openrouter.ai/api/v1", "judge-model", api_key="test-key")
+    assert isinstance(client, AsyncOpenAI)  # instructor.from_openai insists on this
+    assert client.max_retries == 0  # the bridge owns ALL transport retries (single policy)
+    assert type(client.chat) is judging._JudgeChat
+    assert client.chat is client.chat  # the namespace binds once and stays
+    assert type(client.chat.completions) is judging._JudgeCompletions
+
+
+def test_judge_client_normalizes_bare_base_urls_under_v1():
+    bare = judging.JudgeClient("https://host.api", "m", api_key="k")
+    direct = judging.JudgeClient("https://host.api/v1/", "m", api_key="k")
+    assert str(bare.base_url).rstrip("/") == "https://host.api/v1"  # /v1 appended
+    assert str(direct.base_url).rstrip("/") == "https://host.api/v1"  # already /v1: no doubling
+
+
+def test_judge_client_counts_land_on_the_round_trip():
+    """The counters the bridge touches are the engine's `calls`/`retries` window."""
+    client = judging.JudgeClient("https://x", "m", api_key="k", retries=1)
+    assert client.counters == {"judge_calls": 0, "judge_retries": 0}
+
+
+# --- the stop verdicts ----------------------------------------------------------
+
+
+def _wrapped(inner: Exception) -> Exception:
+    outer = InstructorRetryException(
+        "failed after 4 attempts", n_attempts=4, total_usage=None
+    )
+    outer.__cause__ = inner  # the wrap instructor's handler performs at re-raise
+    return outer
+
+
+def test_stop_reason_unwraps_the_instructor_wrapper_to_the_daily_quota():
+    inner = TransportError(429, "rate limited; {per-day: limit}")
+    reason, detail = judging._stop_reason(_wrapped(inner))
+    assert reason == "daily-quota-429"
+    assert "per-day" in detail
+
+
+def test_stop_reason_classifies_a_non_daily_transport_as_loud():
+    reason, _ = judging._stop_reason(_wrapped(TransportError(500, "upstream 500")))
+    assert reason == "transport-error"
+
+
+def test_stop_reason_context_chain_also_unwraps():
+    inner = TransportError(429, "per-day")
+    wrapped = RuntimeError("wrapped through except")
+    wrapped.__cause__ = inner
+    another = InstructorRetryException("y", n_attempts=2, total_usage=None)
+    another.__context__ = wrapped  # a re-raise inside an except block chains here
+    reason, _ = judging._stop_reason(another)
+    assert reason == "daily-quota-429"
+
+
+def test_stop_reason_without_a_transport_cause_is_a_judge_error():
+    reason, detail = judging._stop_reason(ValueError("model returned nothing useful"))
+    assert reason == "judge-error"
+    assert "ValueError" in detail
+
+
+# --- the row mapping and replay classes -----------------------------------------
+
+
+def test_row_sample_maps_the_ledger_row_to_a_single_turn_sample():
+    sample = judging.row_sample(
+        {
+            "question": "Q 1?",
+            "answer": "the answer [1]",
+            "gold_answer": "the gold answer",
+        },
+        ["context one", "context two"],
+    )
+    assert sample.user_input == "Q 1?"
+    assert sample.response == "the answer [1]"
+    assert sample.retrieved_contexts == ["context one", "context two"]
+    assert sample.reference == "the gold answer"  # reference-based judging
+
+
+def test_ragas_dataset_bundles_samples_into_the_evaluation_dataset():
+    one = judging.row_sample({"question": "a", "answer": "b", "gold_answer": "c"}, ["x"])
+    two = judging.row_sample({"question": "d", "answer": "e", "gold_answer": "f"}, ["y"])
+    dataset = judging.ragas_dataset([one, two])
+    assert dataset.samples == [one, two]
+
+
+def test_stored_pairs_parse_the_fingerprint_column_in_rank_order():
+    row = {"retrieved_pages": "DOC_A:58;DOC_A:57;DOC-B:2"}
+    assert judging.stored_pairs(row) == [("DOC_A", 58), ("DOC_A", 57), ("DOC-B", 2)]
+    assert judging.stored_pairs({}) == []
+
+
+def test_replay_class_exact_set_and_drift():
+    row = {"retrieved_pages": "DOC_A:58;DOC_A:57"}
+    exact = chunks([("DOC_A", 58), ("DOC_A", 57)])
+    assert judging.replay_class(exact, row) == "exact"
+    assert judging.replay_class(chunks([("DOC_A", 57), ("DOC_A", 58)]), row) == "set"
+    assert judging.replay_class(chunks([("DOC_A", 58), ("DOC_A", 91)]), row) == "drift"
+
+
+# --- artifacts: the sidecar CSV and the summary block ---------------------------
+
+
+def test_append_ragas_row_writes_the_header_once_and_validates_the_columns(tmp_path):
+    path = tmp_path / "testcfg_dense_ragas.csv"
+    judging.append_ragas_row(path, {**empty_row("fid_001"), "faithfulness": "0.8000"})
+    judging.append_ragas_row(path, empty_row("fid_002"))
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002"]  # header NOT repeated
+    with pytest.raises(ValueError):
+        judging.append_ragas_row(path, {**empty_row("fid_003"), "extra": "no"})
+
+
+def empty_row(fid: str) -> dict[str, str]:
+    return {
+        "financebench_id": fid,
+        "mode": "dense",
+        "config": "testcfg",
+        "question": "q",
+        "type": "t",
+        "faithfulness": judging.NA,
+        "context_recall": judging.NA,
+        "context_precision": judging.NA,
+        "context_replay": "exact",
+    }
+
+
+def test_judged_keys_collect_the_resume_set(tmp_path):
+    path = tmp_path / "testcfg_dense_ragas.csv"
+    judging.append_ragas_row(path, empty_row("fid_001"))
+    judging.append_ragas_row(path, empty_row("fid_002"))
+    assert judging.judged_keys(path) == {("fid_001", "dense"), ("fid_002", "dense")}
+    assert judging.judged_keys(tmp_path / "missing.csv") == set()
+
+
+def test_format_metric_trims_to_4dp_or_reports_na():
+    assert judging._format_metric(0.5) == "0.5000"
+    assert judging._format_metric(0.8) == "0.8000"
+    assert judging._format_metric(float("nan")) == judging.NA
+    assert judging._format_metric(None) == judging.NA
+    assert judging._format_metric("not a number") == judging.NA
+
+
+def test_ragas_means_precision_counts_exact_rows_only():
+    rows = [
+        {**empty_row("a"), "faithfulness": "0.8000", "context_recall": "0.4000",
+         "context_precision": "1.0000", "context_replay": "exact"},
+        {**empty_row("b"), "faithfulness": "0.2000", "context_recall": "0.2000",
+         "context_precision": "0.5000", "context_replay": "set"},
+        {**empty_row("c"), "faithfulness": judging.NA, "context_recall": judging.NA,
+         "context_precision": judging.NA, "context_replay": "drift"},
+    ]
+    means = judging._ragas_means(rows)
+    faith = means["faithfulness"]
+    recall = means["context_recall"]
+    precision = means["context_precision"]
+    assert faith["mean"] == pytest.approx((0.8 + 0.2) / 2)  # rank-blind metrics count set rows
+    assert faith["ranked"] == 2 and faith["na"] == 1
+    assert recall["mean"] == pytest.approx((0.4 + 0.2) / 2)
+    assert precision["mean"] == pytest.approx(1.0)  # ONLY the exact row's verdict counts
+    assert precision["ranked"] == 1 and precision["na"] == 2
+    assert means["context_replay"] == {"exact": 1, "set": 1, "drift": 1}
+
+
+def test_summarize_ragas_groups_by_question_type_with_an_overall_block():
+    rows = [
+        {**empty_row("a"), "type": "domain-relevant",
+         "faithfulness": "0.8000", "context_recall": "0.4000",
+         "context_precision": "1.0000", "context_replay": "exact"},
+        {**empty_row("b"), "type": "novel-generated",
+         "faithfulness": "0.2000", "context_recall": "0.2000",
+         "context_precision": judging.NA, "context_replay": "drift"},
+    ]
+    summary = judging.summarize_ragas(rows)
+    assert summary["rows"] == 2
+    assert set(summary["by_question_type"]) == {"domain-relevant", "novel-generated"}
+    by_type = summary["by_question_type"]
+    assert by_type["domain-relevant"]["faithfulness"]["mean"] == pytest.approx(0.8)
+    assert summary["overall"]["context_precision"]["ranked"] == 1
+    assert summary["overall"]["context_precision"]["na"] == 1
+
+
+def test_merge_with_summary_keeps_the_base_block_untouched():
+    merged = judging.merge_with_summary({"overall": {"questions": 3}}, {"rows": 3})
+    assert merged["ragas"] == {"rows": 3}
+    assert merged["overall"] == {"questions": 3}
+
+
+def test_format_ragas_summary_renders_console_lines():
+    summary = judging.summarize_ragas(
+        [
+            {**empty_row("a"), "type": "domain-relevant",
+             "faithfulness": "0.8000", "context_recall": "0.4000",
+             "context_precision": "1.0000", "context_replay": "exact"}
+        ]
+    )
+    text = judging.format_ragas_summary(summary)
+    assert "== ragas — rows judged so far: 1 ==" in text
+    assert "domain-relevant" in text and "overall" in text
+    assert "80.0%" in text and "100.0%" in text
+
+
+# --- equivalence: judge_from_config builds the modern collections engine ---------
+
+
+def test_judge_from_config_binds_its_own_block_with_a_pinned_temperature():
+    engine = judging.judge_from_config(judge_config())
+    assert engine.model == JUDGE_BLOCK["model"] == engine.llm.model  # the judge's OWN model
+    from ragas.llms.base import InstructorBaseRagasLLM
+
+    assert isinstance(engine.llm, InstructorBaseRagasLLM)  # the modern path, not the wrapper
+    assert engine.llm.model_args["temperature"] == 0.0  # PINNED regardless of the block
+    assert engine.llm.model_args["max_tokens"] == 4096  # ragas's 1024 default truncates JSON
+    assert engine.client.retries == 2  # the block's own retry budget (ADR-0002)
+    assert engine.client.timeout == 5.0  # the block's own per-request timeout
+    from ragas.metrics.collections import ContextPrecision, ContextRecall, Faithfulness
+
+    assert type(engine.metrics["faithfulness"]) is Faithfulness
+    assert type(engine.metrics["context_recall"]) is ContextRecall
+    assert type(engine.metrics["context_precision"]) is ContextPrecision
+
+
+def test_judge_from_config_uses_the_blocks_own_generation_cap():
+    block = {**JUDGE_BLOCK, "max_tokens": 2048}
+    engine = judging.judge_from_config(make_config(eval={"judge_llm": block}))
+    assert engine.llm.model_args["max_tokens"] == 2048  # the block wins over the default
+
+
+def test_judge_from_config_threading_a_sleeper_recorder():
+    slept, sleeper = sleeper_recorder()
+    engine = judging.judge_from_config(judge_config(), sleeper=sleeper)
+    assert engine.client._sleeper is sleeper  # the backoff buys recorded, real time free
+
+
+def test_judge_from_config_rejects_a_missing_or_keyless_block():
+    with pytest.raises(ValueError) as missing_block:
+        judging.judge_from_config(make_config())
+    assert "eval.judge_llm is not usable" in str(missing_block.value)
+    keyless = {k: v for k, v in JUDGE_BLOCK.items() if k != "api_key"}
+    config = make_config(eval={"judge_llm": keyless})
+    with pytest.raises(ValueError) as missing_key:
+        judging.judge_from_config(config)
+    assert "resolves no API key" in str(missing_key.value)
+
+
+def test_judge_from_config_serving_llm_stays_uncoupled():
+    engine = judging.judge_from_config(judge_config())
+    assert engine.model.startswith("minimax/")  # NOT make_config's serving model
+    assert "serving-model" not in engine.model
+
+
+# --- the pass runner through the run_eval seam -----------------------------------
+
+
+def run_full(tmp_path, *, judge, retriever=None):
+    """run_eval with a canned base pass AND the ragas judging appended."""
+    return eval_module.run_eval(
+        judge_config(),
+        modes=("dense",),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=tmp_path / "results" / "eval",
+        answer=ScriptedAnswer(ANSWERS),
+        retriever=retriever if retriever is not None else base_retriever(),
+        ragas=True,
+        judge_factory=lambda config: judge,
+    )
+
+
+def test_run_ragas_judges_completed_rows_into_the_sidecar(tmp_path):
+    judge = FakeJudge()
+    outcome = run_full(tmp_path, judge=judge)
+
+    results = tmp_path / "results" / "eval"
+    ragas_rows = list(csv.DictReader((results / "testcfg_dense_ragas.csv").open(encoding="utf-8")))
+    assert [r["financebench_id"] for r in ragas_rows] == ["fid_001", "fid_002", "fid_003"]
+    assert all(r["mode"] == "dense" and r["config"] == "testcfg" for r in ragas_rows)
+    assert all(r["context_replay"] == "exact" for r in ragas_rows)  # fingerprint replay
+    assert ragas_rows[0]["faithfulness"] == "0.8000"
+    assert ragas_rows[0]["context_recall"] == "0.4000"
+    assert ragas_rows[0]["context_precision"] == "1.0000"
+
+    # the judged sample carries replayed CONTEXT TEXT + the ledger's answer/gold; reference-based
+    first = judge.scored[0]
+    assert first["response"] == "The ratio is 0.69 [1]."
+    assert len(first["retrieved_contexts"]) == 2
+    assert first["retrieved_contexts"][0] == "context DOC_A page 58"
+    assert "0.69" in first["reference"]
+
+    # the runner's sim record: judge model from its OWN block, count lower bounds
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_judged"] == 3 and record["rows_already_judged"] == 0
+    assert record["stop"] == {"reason": "completed", "detail": ""}
+    assert record["judge_model"] == "fake-judge"
+    # the fake reports one call per row; the real bridge counts HTTP attempts there
+    assert record["judge_calls"] == 3
+
+    summary = json.loads((results / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
+    assert summary["ragas"]["rows"] == 3
+    assert summary["ragas"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)
+    assert summary["ragas"]["overall"]["context_precision"]["ranked"] == 3
+    assert "overall" in summary and "questions" in summary["overall"]  # base block intact
+
+    manifest = json.loads(
+        (results / "testcfg_dense_ragas_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["resume_key"] == "(financebench_id, mode)"
+    assert manifest["judge_model"] == "fake-judge"
+    assert manifest["metrics"] == list(judging.RAGAS_METRICS)
+    run_record = manifest["runs"][0]
+    assert run_record["stop"]["reason"] == "completed"
+    assert run_record["rows_judged"] == 3
+
+
+def test_run_ragas_replays_topk_from_the_row_not_the_config(tmp_path):
+    """The retrieval replay asks for the LEDGER row's own k, not the config's."""
+    judge = FakeJudge()
+    retriever = base_retriever()
+    run_full(tmp_path, judge=judge, retriever=retriever)
+    tops = {call["question"]: call["top_k"] for call in retriever.calls}
+    assert tops["Q fid_001?"] == 2  # the row's fingerprint length, not top_k=3
+    assert tops["Q fid_002?"] == 2
+    assert tops["Q fid_003?"] == 1
+
+
+def test_run_ragas_resumes_skipping_already_judged_rows(tmp_path):
+    run_full(tmp_path, judge=FakeJudge())  # first pass: judges all three
+    fresh = FakeJudge()
+    outcome = run_full(tmp_path, judge=fresh)  # rerun: replay-verified, all skipped
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_already_judged"] == 3
+    assert record["rows_judged"] == 0
+    assert record["stop"]["reason"] == "completed"
+    assert fresh.calls == 0  # the new engine was never even needed
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    assert len(rows) == 3  # append-only: no duplicate ragas rows written
+
+
+def test_run_ragas_drift_row_writes_na_and_never_judges(tmp_path):
+    retriever = base_retriever()
+    retriever.chunks["Q fid_002?"] = chunks(
+        [("DOC_B", 13), ("DOC_OTHER", 99)]  # the ledger's DOC_OTHER:1 moved → neither order nor set
+    )
+    judge = FakeJudge()
+    run_full(tmp_path, judge=judge, retriever=retriever)
+
+    ragas_rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    drift = [row for row in ragas_rows if row["financebench_id"] == "fid_002"][0]
+    assert drift["context_replay"] == "drift"  # stale replay recorded, never judged
+    assert drift["faithfulness"] == judging.NA
+    assert len(judge.scored) == 2  # only the exact rows paid judge calls
+
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense",),
+        eval_set_path=tmp_path / "eval_set.json",
+        results_dir=tmp_path / "results" / "eval",
+        answer=ScriptedAnswer(ANSWERS),
+        retriever=retriever,
+        ragas=True,
+        judge_factory=lambda config: FakeJudge(),
+    )  # a rerun keeps the drift row skipped (resume skips already-present keys)
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_already_judged"] == 3  # the n-a drift row IS a judged key
+    assert record["rows_judged"] == 0
+
+
+def test_run_ragas_set_replay_keeps_rank_blind_metrics_and_excludes_precision(tmp_path):
+    retriever = base_retriever()
+    retriever.chunks["Q fid_002?"] = chunks(
+        [("DOC_OTHER", 1), ("DOC_B", 13)]  # SAME set, different order: RRF tie replay
+    )
+    judge = FakeJudge()
+    run_full(tmp_path, judge=judge, retriever=retriever)
+
+    ragas_rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    set_row = [row for row in ragas_rows if row["financebench_id"] == "fid_002"][0]
+    assert set_row["context_replay"] == "set"
+    assert set_row["faithfulness"] == "0.8000"  # the rank-blind metrics are judged
+    assert set_row["context_precision"] == "1.0000"
+
+    summary = json.loads(
+        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    precision = summary["ragas"]["overall"]["context_precision"]
+    assert precision["ranked"] == 2  # ONLY exact rows count, the set row is excluded
+    assert precision["na"] == 1
+    assert summary["ragas"]["overall"]["context_replay"]["set"] == 1
+
+
+def test_run_ragas_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
+    inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
+    judge = FakeJudge(error=_wrapped(inner), error_on_row=2)
+    outcome = run_full(tmp_path, judge=judge)
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["stop"]["reason"] == "daily-quota-429"
+    assert record["rows_judged"] == 1  # fid_001 judged before the raise
+    assert record["remaining_fids"] == ["fid_002", "fid_003"]  # resume state recorded
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    assert [r["financebench_id"] for r in rows] == ["fid_001"]  # completed rows kept
+    manifest = json.loads(
+        (tmp_path / "results" / "eval" / "testcfg_dense_ragas_manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert manifest["runs"][0]["stop"]["reason"] == "daily-quota-429"
+
+
+def test_run_ragas_daily_quota_resume_completes_the_rest(tmp_path):
+    inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
+    run_full(tmp_path, judge=FakeJudge(error=_wrapped(inner), error_on_row=2))
+    outcome = run_full(tmp_path, judge=FakeJudge())  # the resume pass
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["stop"]["reason"] == "completed"
+    assert record["rows_already_judged"] == 1  # fid_001 skipped from the earlier pass
+    assert record["rows_judged"] == 2
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+
+
+def test_run_ragas_transport_error_after_budget_stops_loudly(tmp_path):
+    judge = FakeJudge(
+        error=_wrapped(TransportError(500, "HTTP request failed [500]: upstream exploded")),
+        error_on_row=1,
+    )
+    outcome = run_full(tmp_path, judge=judge)
+    record = outcome["runs"][0]["ragas"]
+    assert record["stop"]["reason"] == "transport-error"  # NOT the clean daily-quota path
+    assert record["remaining_fids"] == ["fid_001", "fid_002", "fid_003"]
+
+
+def test_run_ragas_record_never_carries_key_material(tmp_path):
+    outcome = run_full(tmp_path, judge=FakeJudge())
+    text = json.dumps(outcome)
+    assert "test-key" not in text  # the block's literal api_key never leaves the client
+
+
+# --- the CLI --------------------------------------------------------------------
+
+
+def test_eval_run_help_advertises_the_ragas_flag():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "apps.eval", "run", "--help"],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert "--ragas" in result.stdout
+    assert "judge_llm" in result.stdout  # the help names the judge's OWN block
+
+
+def test_eval_parser_ragas_defaults_off_and_parses_on():
+    from apps.eval.__main__ import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["run"]).ragas is False
+    assert parser.parse_args(["run", "--ragas"]).ragas is True
+
+
+def test_eval_run_exit_code_maps_the_ragas_stop_reasons(tmp_path, monkeypatch):
+    from apps.eval import __main__ as eval_cli
+
+    outcome = {
+        "runs": [
+            {"stop": {"reason": "completed"}, "ragas": {"stop": {"reason": "daily-quota-429"}}}
+        ]
+    }
+    monkeypatch.setattr(eval_cli.eval_module, "run_eval", lambda config, **kwargs: outcome)
+    args = eval_cli.build_parser().parse_args(["run", "--ragas", "--results-dir", str(tmp_path)])
+    assert eval_cli.run_run(args) == 0  # a daily quota is a normal stop, rows + resume kept
+
+    outcome["runs"][0]["ragas"]["stop"]["reason"] = "transport-error"
+    assert eval_cli.run_run(args) == 1  # a transport failure stays loud
+    outcome["runs"][0]["ragas"]["stop"]["reason"] = "judge-error"
+    assert eval_cli.run_run(args) == 1
+
+    outcome["runs"][0]["ragas"] = None
+    assert eval_cli.run_run(args) == 0  # a completed base run (no ragas pass) stays 0
