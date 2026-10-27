@@ -76,9 +76,20 @@ def build_parser() -> argparse.ArgumentParser:
         "artifacts as the official baseline-to-beat.",
     )
     run.add_argument(
+        "--ragas",
+        action="store_true",
+        default=False,
+        help="After the base pass, judge the three ragas metrics (faithfulness, "
+        "context recall, context precision) over the completed rows, replaying "
+        "their contexts offline and appending a per-(config, mode) ragas CSV "
+        "keyed by (financebench_id, mode). The judge is the config's OWN "
+        "eval.judge_llm endpoint, never serving.llm; a daily-quota 429 stops "
+        "the judging cleanly (resumable; exit stays 0).",
+    )
+    run.add_argument(
         "--results-dir",
         default=DEFAULT_RESULTS_DIR,
-        help="Directory for the CSV, summary, manifest and stage logs.",
+        help="Directory for the CSVs, summaries, manifests and stage logs.",
     )
     return parser
 
@@ -99,12 +110,18 @@ def run_run(args: argparse.Namespace) -> int:
         limit=args.limit,
         results_dir=results_dir,
         mark_baseline=args.mark_baseline,
+        ragas=args.ragas,
     )
     configure_run_logging(None)
     reasons = sorted({run["stop"]["reason"] for run in outcome["runs"]})
-    # a daily-quota 429 is a normal stopping condition (rows + resume state kept);
-    # a transport error the backoff could not absorb leaves the run failing loudly
-    return 1 if "transport-error" in reasons else 0
+    for mode_run in outcome["runs"]:
+        ragas = mode_run.get("ragas")
+        if ragas:
+            reasons.append(ragas["stop"]["reason"])
+    # daily-quota 429s (answer or judge side) are normal stopping conditions
+    # (rows + resume state kept); a transport or judge error the backoff could
+    # not absorb leaves the run failing loudly
+    return 1 if ({"transport-error", "judge-error"} & set(reasons)) else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

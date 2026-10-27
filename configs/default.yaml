@@ -51,10 +51,22 @@ serving:
     # the secrets.example.yaml template documents the shape; values are never committed.
 eval:
   judge_llm: # ragas judge (ticket 08's consumer): its OWN block, never tied to serving.llm.
-  # User-verified live on OpenRouter's catalog; free-tier daily quota is SHARED across free
-  # models (the same 50/day pool both blocks draw from on run days).
+  # ACTIVE: `cohere/north-mini-code:free` — the first live free judge tonight to
+  # complete a ragas structured call cleanly (2026-10-26 smoke: 13 statements in one
+  # call from the smoke row's 582-char answer). Free-pool states this evening:
+  #   - `minimax/minimax-m3.1-flash:free` RETIRED by OpenRouter on 2026-10-22 (its free
+  #     launch period ended): the bridge classified the 404 as non-retryable → loud stop.
+  #   - `nvidia/nemotron-3.5-lightning:free` and the `openrouter/free` ROUTER routes are
+  #     REASONING models: their thinking trace overflows the structured-JSON budget
+  #     deterministically (IncompleteOutputException at 4096 AND 8192 max_tokens) — unfit.
+  #   - `google/gemma-4-31b-it:free` (the spec's stationed pick) emits clean JSON but its
+  #     shared Google AI Studio pool stayed saturated all evening (429 upstream).
+  # `openrouter/free` stays unsuitable as the committed judge: its routing is
+  # non-deterministic and it may land on reasoning models. Free-tier daily quota is
+  # SHARED across free models (the same 50/day pool all blocks draw from on run days).
     base_url: https://openrouter.ai/api/v1
-    model: minimax/minimax-m3.1-flash:free
+    model: cohere/north-mini-code:free
     temperature: 0
     retries: 3
-    timeout: 60
+    timeout: 90
+    max_tokens: 4096 # ragas's 1024 default truncates the judge's structured JSON (ticket 08)
