@@ -133,6 +133,25 @@ def _clip(text: str, limit: int = 500) -> str:
     return text[:limit]
 
 
+def _response_is_empty(response: Any) -> bool:
+    """True for a 200 whose first choice carries NO message body: content
+    empty/whitespace and no tool calls (a present-but-`None` message cannot be
+    inspected and is NOT flagged). The next parse re-ask MUST send a non-empty
+    message — OpenRouter 400s the poisoned thread otherwise ("must have
+    non-empty content") — so this shape classifies 502: a fresh identical
+    request plausibly survives, while the poisoned one deterministically
+    cannot."""
+    choices = getattr(response, "choices", None)
+    if not choices:
+        return False
+    message = getattr(choices[0], "message", None)
+    if message is None:
+        return False
+    content = getattr(message, "content", None)
+    text = str(content or "")
+    return not text.strip() and not getattr(message, "tool_calls", None)
+
+
 def _bridge_transport_error(exc: BaseException) -> TransportError:
     """The openai-SDK exception of one judge call, translated into the shared
     `TransportError` taxonomy (ADR-0002) — no new retry classes invented.
@@ -209,6 +228,10 @@ class _JudgeCompletions:
                 if not choices:
                     last_error = TransportError(
                         502, _clip(f"judge body unusable (no choices): {response!r}")
+                    )
+                elif _response_is_empty(response):
+                    last_error = TransportError(
+                        502, _clip(f"judge returned EMPTY content: {response!r}")
                     )
                 else:
                     return response
@@ -637,9 +660,17 @@ def _stop_reason(error: BaseException) -> tuple[str, str]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, TransportError):
-            daily = current.status == 429 and "per-day" in current.detail
-            reason = "daily-quota-429" if daily else "transport-error"
-            return reason, str(current)[:400]
+            detail = str(current)[:400]
+            if current.status == 429 and "per-day" in current.detail:
+                return "daily-quota-429", detail
+            if "judge returned EMPTY content" in detail or (
+                current.status == 400 and "must have non-empty content" in detail
+            ):
+                # structurally broken judge behavior: the EMPTY-content body
+                # (and the poisoned thread it produces) cannot be fixed by a
+                # retry — the row becomes a skip-and-record judge error.
+                return "judge-error", detail
+            return "transport-error", detail
         current = current.__cause__ or current.__context__ or None
     return "judge-error", f"{type(error).__name__}: {error}"[:400]
 
@@ -661,11 +692,14 @@ def run_ragas(
     chunks replayed offline first (fingerprint class recorded), then the
     metrics' judge calls under the shared retry policy. A daily-quota 429
     stops CLEANLY with every completed row kept and the remaining ids
-    recorded; transport/judge failures stop loudly (the CLI maps both to a
-    non-zero exit). Returns the pass record (counts, stop, paths) — never a
-    key. The retriever is the same engine the base run answered with (tests
-    inject fakes; the live path re-uses `run_eval`'s engine so the embed
-    cache replays every question at zero hosted cost).
+    recorded; a judge-SHAPED structural failure (empty-content body, the
+    poisoned thread it produces) records ITS row n-a and continues — a retry
+    cannot fix it and the other rows stay judgeable; genuine transport
+    failures stop loudly (the CLI maps both to a non-zero exit). Returns the
+    pass record (counts, stop, paths) — never a key. The retriever is the
+    same engine the base run answered with (tests inject fakes; the live path
+    re-uses `run_eval`'s engine so the embed cache replays every question at
+    zero hosted cost).
     """
     from rag_core.eval import read_csv_rows, summarize, write_manifest
 
@@ -692,6 +726,9 @@ def run_ragas(
         "rows_already_judged": len(scoped) - len(todo),
         "rows_drift": 0,
         "rows_text_missing": 0,
+        "rows_judge_error": 0,
+        "judge_error_ids": [],
+        "judge_error_detail": "",
         "judge_calls": 0,
         "judge_retries": 0,
         "stop": {"reason": "completed", "detail": ""},
@@ -710,6 +747,7 @@ def run_ragas(
     async def _pass() -> None:
         for position, row in enumerate(todo, start=1):
             fid = str(row["financebench_id"])
+            verdict = ""  # set by the replay below; a pre-replay error leaves it empty
             try:
                 fingerprint = stored_pairs(row)
                 chunks = retriever.retrieve(
@@ -777,6 +815,33 @@ def run_ragas(
                 )
             except Exception as exc:  # noqa: BLE001 — the stop verdict classifies below
                 reason, detail = _stop_reason(exc)
+                if reason == "judge-error":
+                    # A structurally broken judge response poisons only ITS row:
+                    # record the row n-a and continue — a fresh attempt cannot
+                    # un-poison the thread, and the window's remaining rows stay
+                    # judgeable instead of one bad row ending every rerun.
+                    record["rows_judge_error"] += 1
+                    record["judge_error_ids"].append(fid)
+                    record["judge_error_detail"] = detail
+                    append_ragas_row(
+                        ragas_path,
+                        {
+                            "financebench_id": fid,
+                            "mode": mode,
+                            "config": config_name,
+                            "question": str(row["question"]),
+                            "type": str(row.get("type") or ""),
+                            "faithfulness": NA,
+                            "context_recall": NA,
+                            "context_precision": NA,
+                            "context_replay": verdict,
+                        },
+                    )
+                    print(
+                        f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
+                        f"judge-error skipped (pass continues): {_clip(detail, 120)}"
+                    )
+                    continue
                 record["stop"] = {"reason": reason, "detail": detail}
                 record["remaining_fids"] = [
                     str(candidate["financebench_id"]) for candidate in todo[position - 1 :]

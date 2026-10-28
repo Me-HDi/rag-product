@@ -272,6 +272,43 @@ def test_bridge_never_retries_a_client_error():
     assert slept == [] and completions._counters == {"judge_calls": 1, "judge_retries": 0}
 
 
+def test_bridge_treats_an_http_200_with_empty_content_as_a_502_and_retries():
+    """An EMPTY assistant body poisons the next parse re-ask (OpenRouter 400s
+    the non-empty-content rule on the injected thread) — so the bridge refuses
+    it at the source: 502-class, one backoff, then a fresh identical attempt."""
+    slept, sleeper = sleeper_recorder()
+    responses = iter(
+        [
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=None))]
+            ),
+            SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))]
+            ),
+        ]
+    )
+
+    async def real_create(**kwargs):
+        return next(responses)
+
+    completions = judging._JudgeCompletions(
+        real_create, retries=1, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
+    )
+    body = _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
+    assert body.choices[0].message.content == "ok"  # the EMPTY body never left the bridge
+    assert slept == [2.0]  # the empty body bought one backoff, same 502 class
+    assert completions._counters == {"judge_calls": 2, "judge_retries": 1}
+
+
+def test_bridge_empty_content_never_flags_an_uninspectable_message():
+    """The `message=None` body (nothing to inspect) is NOT the empty-content
+    shape — the stock fakes' success shorthand must keep passing."""
+    assert judging._response_is_empty(
+        SimpleNamespace(choices=[SimpleNamespace(message=None)])
+    ) is False
+    assert judging._response_is_empty(SimpleNamespace(choices=None)) is False
+
+
 def _run(coro):
     import asyncio
 
@@ -340,6 +377,31 @@ def test_stop_reason_without_a_transport_cause_is_a_judge_error():
     reason, detail = judging._stop_reason(ValueError("model returned nothing useful"))
     assert reason == "judge-error"
     assert "ValueError" in detail
+
+
+def test_stop_reason_routes_judge_shaped_transport_failures_to_judge_error():
+    """The judge's OWN structural brokenness (empty-content body, and the
+    poisoned thread OpenRouter 400s over) is a judge-error, not transport —
+    a fresh identical request cannot fix either shape."""
+    reason, detail = judging._stop_reason(
+        _wrapped(
+            TransportError(
+                400,
+                "Provider returned error: invalid message provided at index 1: "
+                "must have non-empty content or tool calls.",
+            )
+        )
+    )
+    assert reason == "judge-error" and "must have non-empty content" in detail
+    reason, detail = judging._stop_reason(
+        _wrapped(TransportError(502, "judge returned EMPTY content: {choices: ..."))
+    )
+    assert reason == "judge-error" and "EMPTY content" in detail
+
+
+def test_stop_reason_keeps_a_vanilla_client_error_loud():
+    reason, _ = judging._stop_reason(_wrapped(TransportError(400, "schema violation")))
+    assert reason == "transport-error"  # only the judge-poisoning shape reroutes
 
 
 # --- the row mapping and replay classes -----------------------------------------
@@ -732,6 +794,58 @@ def test_run_ragas_transport_error_after_budget_stops_loudly(tmp_path):
     record = outcome["runs"][0]["ragas"]
     assert record["stop"]["reason"] == "transport-error"  # NOT the clean daily-quota path
     assert record["remaining_fids"] == ["fid_001", "fid_002", "fid_003"]
+
+
+class PoisonOnceJudge(FakeJudge):
+    """Row 1 raises the instructor wrap around our judge-shaped TransportError
+    (the live cohère poisoned-thread shape: the model returned an EMPTY
+    content body, the re-ask thread carried it, OpenRouter 400'd the send);
+    rows after it judge normally."""
+
+    async def score(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            raise _wrapped(
+                TransportError(
+                    400,
+                    "Provider returned error: invalid message provided at index 1: "
+                    "must have non-empty content or tool calls.",
+                )
+            )
+        return await super().score(*args, **kwargs)
+
+
+def test_run_ragas_records_a_judge_error_row_and_continues(tmp_path):
+    """A structurally broken judge response is ITS OWN row's problem: the row
+    records n-a (fresh attempts cannot un-poison the thread) and the window's
+    remaining rows still get judged — one bad row never ends every rerun."""
+    judge = PoisonOnceJudge()
+    outcome = run_full(tmp_path, judge=judge)
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["stop"]["reason"] == "completed"  # the pass kept going
+    assert record["rows_judge_error"] == 1 and record["judge_error_ids"] == ["fid_001"]
+    assert record["judge_error_detail"]  # the clipped poisoned-thread detail is kept
+    assert record["rows_judged"] == 2  # fid_002 / fid_003 judged after the error
+    assert len(judge.scored) == 2  # the poisoned row never reached a verdict
+
+    rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+        )
+    )
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+    first = rows[0]
+    assert first["context_replay"] == "exact"  # the replay verdict still travels
+    assert (
+        first["faithfulness"] == first["context_recall"] == first["context_precision"] == "n-a"
+    )
+    assert rows[1]["faithfulness"] == "0.8000"  # the healthy rows are real judgements
+    summary = json.loads(
+        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["ragas"]["rows"] == 3
+    assert summary["ragas"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)  # n-a excluded
 
 
 def test_run_ragas_record_never_carries_key_material(tmp_path):
