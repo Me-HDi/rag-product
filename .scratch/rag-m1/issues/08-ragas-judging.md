@@ -25,3 +25,9 @@ Branch `feat/08-ragas-judging`, merged `--no-ff` to `milestone-1` (merge `b02f7b
 - [x] temperature 0 on the judge; rate-limit backoff keeps the run self-paced rather than failing
 - [x] completion time within expected free-tier pacing (~7–10 min for the full eval set), with a note in the docs that this changes with provider choice *— superseded by live reality: judge pools failed until cohere (11 judge calls/row, stop-records committed); the original 7–10 min estimate assumed a healthy single judge model*
 - [x] Spec: spec.md (this directory) — sections Implementation Decisions (ragas), Further Notes (pins)
+
+### 27–28 Oct 2026 — Subset window 1 + judge hardening (orchestrator)
+
+**Window 1 (27 Oct, ~44 calls spent)**: resumed the committed 15-row subset (1 smoke row already judged) — 4 rows judged (`01198`, `01351`, plus `00216` and `00464`) before an exit-1 stop: the Cohere judge sent an **EMPTY content** body, the next parse re-ask carried it into the thread, OpenRouter 400'd "must have non-empty content" — a poisoned thread no retry can fix. Running subtotals after 5 judged rows: faith 56.9% / recall 20.0% / prec 9.7%; low recall+precision is consistent with the page-level finding (page-level contexts don't carry gold); replay all EXACT.
+
+**Hardening** (commit `2817391`, gate 357 passed / ruff clean): an HTTP-200 with an EMPTY assistant body is refused **at the bridge** as a 502-class transient (one backoff, then a fresh identical attempt — the poisoned thread never gets built); `_stop_reason` routes both judge-shaped failures (empty-content detail, the "must have non-empty content" 400) to a `judge-error` class; `run_ragas` records the broken row n-a (`rows_judge_error`, `judge_error_ids`, `judge_error_detail`) and **continues** — one structurally-broken judge response can no longer end the window. Window-1 artifacts ride the next commits.
