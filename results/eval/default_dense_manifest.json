@@ -755,6 +755,100 @@
       "remaining_ids": [],
       "csv": "results\\eval\\default_dense.csv",
       "summary": "results\\eval\\default_dense_summary.json"
+    },
+    {
+      "date": "2026-10-27T21:48:23+00:00",
+      "config": "default",
+      "mode": "dense",
+      "eval_set_path": "data\\eval_set.json",
+      "ids_file": "results\\eval\\ragas_subset_ids.txt",
+      "ids_in_play": [
+        "financebench_id_01198",
+        "financebench_id_00215",
+        "financebench_id_01351",
+        "financebench_id_00566",
+        "financebench_id_01319",
+        "financebench_id_00216",
+        "financebench_id_00799",
+        "financebench_id_00521",
+        "financebench_id_00494",
+        "financebench_id_00464",
+        "financebench_id_01912",
+        "financebench_id_00606",
+        "financebench_id_00382",
+        "financebench_id_10420",
+        "financebench_id_04481"
+      ],
+      "top_k": 8,
+      "gold_page_offset": 1,
+      "numeric_tolerance": 0.01,
+      "models": {
+        "llm": "nvidia/nemotron-3.5-super-vl:free",
+        "embeddings": "nvidia/nemotron-3-embed-1b:free"
+      },
+      "request_counts": {
+        "chats": 0,
+        "query_embeds_fresh": 0,
+        "query_embeds_cache_hits": 0,
+        "retries": "not instrumented (request-count figures are lower bounds)"
+      },
+      "rows_written": 0,
+      "rows_already_scored": 15,
+      "csv_rows_total": 74,
+      "stop": {
+        "reason": "completed",
+        "detail": ""
+      },
+      "remaining_ids": [],
+      "csv": "results\\eval\\default_dense.csv",
+      "summary": "results\\eval\\default_dense_summary.json"
+    },
+    {
+      "date": "2026-10-28T22:35:00+00:00",
+      "config": "default",
+      "mode": "dense",
+      "eval_set_path": "data\\eval_set.json",
+      "ids_file": "results\\eval\\ragas_subset_ids.txt",
+      "ids_in_play": [
+        "financebench_id_01198",
+        "financebench_id_00215",
+        "financebench_id_01351",
+        "financebench_id_00566",
+        "financebench_id_01319",
+        "financebench_id_00216",
+        "financebench_id_00799",
+        "financebench_id_00521",
+        "financebench_id_00494",
+        "financebench_id_00464",
+        "financebench_id_01912",
+        "financebench_id_00606",
+        "financebench_id_00382",
+        "financebench_id_10420",
+        "financebench_id_04481"
+      ],
+      "top_k": 8,
+      "gold_page_offset": 1,
+      "numeric_tolerance": 0.01,
+      "models": {
+        "llm": "nvidia/nemotron-3.5-super-vl:free",
+        "embeddings": "nvidia/nemotron-3-embed-1b:free"
+      },
+      "request_counts": {
+        "chats": 0,
+        "query_embeds_fresh": 0,
+        "query_embeds_cache_hits": 0,
+        "retries": "not instrumented (request-count figures are lower bounds)"
+      },
+      "rows_written": 0,
+      "rows_already_scored": 15,
+      "csv_rows_total": 74,
+      "stop": {
+        "reason": "completed",
+        "detail": ""
+      },
+      "remaining_ids": [],
+      "csv": "results\\eval\\default_dense.csv",
+      "summary": "results\\eval\\default_dense_summary.json"
     }
   ]
 }

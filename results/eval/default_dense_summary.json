@@ -50,26 +50,70 @@
     "numeric_na": 51
   },
   "ragas": {
-    "rows": 1,
+    "rows": 12,
     "by_question_type": {
       "domain-relevant": {
         "faithfulness": {
-          "mean": 0.8462,
-          "ranked": 1,
+          "mean": 0.5299166666666667,
+          "ranked": 6,
+          "na": 0
+        },
+        "context_recall": {
+          "mean": 0.16666666666666666,
+          "ranked": 6,
+          "na": 0
+        },
+        "context_precision": {
+          "mean": 0.09881666666666666,
+          "ranked": 6,
+          "na": 0
+        },
+        "context_replay": {
+          "exact": 6,
+          "set": 0,
+          "drift": 0
+        }
+      },
+      "metrics-generated": {
+        "faithfulness": {
+          "mean": 0.0,
+          "ranked": 2,
           "na": 0
         },
         "context_recall": {
           "mean": 0.0,
-          "ranked": 1,
+          "ranked": 2,
           "na": 0
         },
         "context_precision": {
           "mean": 0.0,
-          "ranked": 1,
+          "ranked": 2,
           "na": 0
         },
         "context_replay": {
-          "exact": 1,
+          "exact": 2,
+          "set": 0,
+          "drift": 0
+        }
+      },
+      "novel-generated": {
+        "faithfulness": {
+          "mean": 0.0,
+          "ranked": 1,
+          "na": 3
+        },
+        "context_recall": {
+          "mean": 0.0,
+          "ranked": 1,
+          "na": 3
+        },
+        "context_precision": {
+          "mean": 0.1429,
+          "ranked": 1,
+          "na": 3
+        },
+        "context_replay": {
+          "exact": 4,
           "set": 0,
           "drift": 0
         }
@@ -77,22 +121,22 @@
     },
     "overall": {
       "faithfulness": {
-        "mean": 0.8462,
-        "ranked": 1,
-        "na": 0
+        "mean": 0.3532777777777778,
+        "ranked": 9,
+        "na": 3
       },
       "context_recall": {
-        "mean": 0.0,
-        "ranked": 1,
-        "na": 0
+        "mean": 0.1111111111111111,
+        "ranked": 9,
+        "na": 3
       },
       "context_precision": {
-        "mean": 0.0,
-        "ranked": 1,
-        "na": 0
+        "mean": 0.08175555555555555,
+        "ranked": 9,
+        "na": 3
       },
       "context_replay": {
-        "exact": 1,
+        "exact": 12,
         "set": 0,
         "drift": 0
       }
