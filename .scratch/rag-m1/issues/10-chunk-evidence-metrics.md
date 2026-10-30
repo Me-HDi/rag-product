@@ -19,10 +19,17 @@
 2. **retrieval miss** — in the corpus, not in top-k (fetch top 16/32 via replay to distinguish depth vs order): indicts embeddings/fusion — the reranker tuning target.
 3. **generation miss** — anchor in top-k but answer wrong/uncited/insufficient: indicts prompt contract → ragas (ticket 08) priority area.
 
-**Blocked by:** 09 (ordering only, per orchestration; the metric code itself is offline — no code dependency).
+**Blocked by:** none within milestone 1 — **out of milestone-1 scope** (see status note).
 **Ideally run after:** the full 74×2 ledger is complete, so the funnel reads the complete eval population.
 
-**Status:** ready-for-agent
+**Status:** wontfix (for milestone 1)
+
+### 30 Oct 2026 — Removed from milestone-1 scope (orchestrator)
+
+Orchestrator decision: ticket 10 is **not part of milestone 1** — it stays parked here as a labeled future item, not a milestone-1 deliverable. Nothing shipped, nothing removed; the design above remains intact for a later pass. Kept facts that outlive the scoping decision:
+- The open text-level question ("does a retrieved chunk actually CONTAIN the evidence, not merely sit on a gold page") is recorded in `07-eval-baseline.md` as the funnel motivation.
+- The three-way failure-corpus / retrieval / generation mapping is the tuning-direction input; the reranker conversion lever from the hybrid ticket's matched-pairs read is target #1 when this slice gets scheduled.
+- Milestone 1 therefore closes with: ragas subset windows (3 rows remain + 3 re-judged at `max_tokens` 8192, probe first) and the final code-review pass.
 
 - [ ] number-anchor and passage-containment scorers are pure functions with offline tests (normalization cases: separators, $/%, B/M/T, parentheses negatives, whitespace/ligature artifacts, split-across-boundary negatives)
 - [ ] `evidence_hit@k`, `evidence_all@k`, `evidence_mrr`, `citation_evidence_precision` appear in the printed type-broken summary and per-row CSV, clearly separated from the page-level suite
