@@ -1,5 +1,9 @@
-# Milestone-1 serving stack (ADR-0001): Qdrant plus an ACTIVE TEI embeddings
-# service — the embeddings side anchors to a local, constant endpoint; chat and
+# Milestone-1 serving stack (ADR-0001; the embeddings anchor was superseded by
+# ADR-0003): Qdrant stores what the pipeline writes and reads; the ACTIVE
+# overlay (configs/default.yaml) embeds through OpenRouter's hosted route,
+# which needs NO container — the TEI service below is the local FALLBACK
+# position (base.yaml's default: localhost:8081/v1), still started by compose
+# but consulted only when a config overlay points embeddings at it. Chat and
 # the ragas judge stay hosted and are NOT containers here.
 #
 # TL;DR:
