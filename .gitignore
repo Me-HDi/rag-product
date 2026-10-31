@@ -1,5 +1,6 @@
 .obsidian/
 out.txt
+replay_chunks_per_question.py
 # Python-generated files
 __pycache__/
 *.py[oc]
