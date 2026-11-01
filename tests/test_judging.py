@@ -896,7 +896,7 @@ def test_run_judge_empty_text_row_is_recorded_n_a(tmp_path):
     assert blank["answer_recall"] == "n-a"
 
 
-def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
+def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path, capsys):
     inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
     judge = FakeJudge(error=_wrapped(inner), error_on_row=2)
     outcome = run_full(tmp_path, judge=judge)
@@ -905,6 +905,9 @@ def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
     assert record["stop"]["reason"] == "daily-quota-429"
     assert record["rows_judged"] == 1  # fid_001 judged before the raise
     assert record["remaining_fids"] == ["fid_002", "fid_003"]  # resume state recorded
+    console = capsys.readouterr().out
+    assert "STOP: judge daily quota reached" in console  # the resume note is printed
+    assert "fid_002" in console  # ...with the unfinalized rows spelled out
     rows = judge_sidecar(tmp_path)
     assert [r["financebench_id"] for r in rows] == ["fid_001"]  # completed rows kept
     manifest = json.loads(
