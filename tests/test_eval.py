@@ -436,11 +436,14 @@ class ScriptedAnswer:
 
 
 def run_dense(run, **kwargs) -> dict:
+    """One deterministic-only dense round: the judged rail defaults `both` since
+    ticket 02 — every deterministic-pass test pins `none` explicitly."""
     return eval_module.run_eval(
         make_config(),
         modes=("dense",),
         eval_set_path=run,
         results_dir=kwargs.pop("results_dir"),
+        judge="none",
         **kwargs,
     )
 
@@ -649,6 +652,7 @@ def test_run_eval_records_config_offset_and_summary_type_breakdown(tmp_path):
         eval_set_path=eval_set,
         results_dir=results_dir,
         answer=ScriptedAnswer(answers),
+        judge="none",
     )
     assert run["runs"][0]["gold_page_offset"] == 2  # consumed from config, not hardcoded
     rows = list(
@@ -681,6 +685,7 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
         results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
         mark_baseline=True,
+        judge="none",
     )
     baseline = json.loads(
         (results_dir / "baseline.json").read_text(encoding="utf-8")
@@ -703,6 +708,7 @@ def test_run_eval_no_baseline_marker_without_the_flag(tmp_path):
         eval_set_path=eval_set,
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(ANSWERS),
+        judge="none",
     )
     assert not (tmp_path / "results" / "eval" / "baseline.json").exists()
 
@@ -715,6 +721,7 @@ def test_summary_renders_console_table_for_both_rate_families(tmp_path):
         eval_set_path=eval_set,
         results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
+        judge="none",
     )
     rendered = eval_module.format_summary(
         json.loads((results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
@@ -735,6 +742,7 @@ def test_zero_source_insufficiency_scores_a_full_miss_row(tmp_path):
         eval_set_path=eval_set,
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(answers),
+        judge="none",
     )
     assert run["runs"][0]["request_counts"]["chats"] == 2  # the zero-source row spent none
     rows = list(
@@ -748,6 +756,45 @@ def test_zero_source_insufficiency_scores_a_full_miss_row(tmp_path):
     assert miss["page_mrr"] == "" and miss["numeric_match"] == "n-a"
 
 
+def test_run_eval_default_judge_fails_loudly_without_a_judge_block(tmp_path):
+    """--judge both is the DEFAULT rail: a config without a usable
+    eval.judge_llm fails loudly at judged-engine construction — AFTER the
+    deterministic pass completed (the ledger keeps the answers; no judged row is
+    half-written), so fixing the config and rerunning resumes cleanly."""
+    eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
+    answers = ScriptedAnswer(ANSWERS)
+    with pytest.raises(ValueError, match="eval.judge_llm is not usable"):
+        eval_module.run_eval(
+            make_config(),
+            eval_set_path=eval_set,
+            results_dir=results_dir,
+            answer=answers,
+            retriever=object(),  # never reached: the judged engine build fails first
+        )
+    rows = list(csv.DictReader((results_dir / "testcfg_dense.csv").open(encoding="utf-8")))
+    assert [row["financebench_id"] for row in rows] == ["fid_001", "fid_002", "fid_003"]
+    assert answers.calls == 3  # the whole deterministic pass ran before the failure
+    assert not (results_dir / "testcfg_dense_judge.csv").exists()
+
+
+def test_run_eval_rejects_an_unknown_judge_choice_before_answering(tmp_path):
+    """The runner validates the judged-rail choice BEFORE any round work: an
+    illegal value answers nothing and writes nothing."""
+    eval_set = tmp_eval_set(tmp_path)
+    answers = ScriptedAnswer(ANSWERS)
+    with pytest.raises(ValueError, match="judge must be one of"):
+        eval_module.run_eval(
+            make_config(),
+            eval_set_path=eval_set,
+            results_dir=tmp_path / "results" / "eval",
+            answer=answers,
+            judge="ragas",
+        )
+    assert answers.calls == 0
+    assert not (tmp_path / "results" / "eval" / "testcfg_dense.csv").exists()
+
+
 # --- apps.eval: thin argv wiring over the seam ------------------------------
 
 
@@ -757,6 +804,7 @@ def test_eval_run_argv_defaults():
     args = build_parser().parse_args(["run"])
     assert args.config == "default"
     assert args.mode == "dense"
+    assert args.judge == "both"  # the judged rail is the round's default
     assert args.limit is None
     assert args.ids_file is None
     assert args.mark_baseline is False
@@ -819,10 +867,17 @@ def test_eval_run_delegates_to_run_eval_and_maps_exit_codes(tmp_path, monkeypatc
     assert seen["config"] == "alpha"
     assert seen["kwargs"]["modes"] == ("hybrid",)
     assert seen["kwargs"]["limit"] == 2
+    assert seen["kwargs"]["judge"] == "both"  # the judged rail rides the default
 
     # mode=both expands to the two baseline-comparable modes
     evalapp.main(["run", "--mode", "both"])
     assert seen["kwargs"]["modes"] == ("dense", "hybrid")
+
+    # --judge flows into the seam verbatim; --mode and --judge stay orthogonal
+    evalapp.main(["run", "--judge", "none", "--mode", "hybrid"])
+    assert seen["kwargs"]["judge"] == "none" and seen["kwargs"]["modes"] == ("hybrid",)
+    evalapp.main(["run", "--judge", "dense", "--mode", "both"])
+    assert seen["kwargs"]["judge"] == "dense" and seen["kwargs"]["modes"] == ("dense", "hybrid")
 
     # a transport error stop maps to a non-zero exit
     def failing_run_eval(config, **kwargs):
