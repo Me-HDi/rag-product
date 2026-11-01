@@ -1,15 +1,26 @@
-"""Optional ragas judging layer behind `eval run --ragas` (ticket 08).
+"""The judged suite behind the eval command (ticket 01, spec eval-suite-retool).
 
-The three reference-based ragas metrics — faithfulness, context recall,
-context precision (with reference) — are computed on `ragas==0.4.3`'s MODERN
-collections API (`ragas.metrics.collections`, `SingleTurnSample` /
-`EvaluationDataset`; the deprecated LangChain wrapper path is never touched).
+The judged metrics are computed on `ragas==0.4.3`'s MODERN collections API:
+
+- `Faithfulness` — the ANSWER judged over the contexts replayed offline from
+  the ledger's retrieval fingerprints (unchanged metric, replay-gated).
+- `FactualCorrectness` instantiated twice — `mode="precision"` for
+  `answer_precision` and `mode="recall"` for `answer_recall` — judged DIRECTLY
+  over the stored answer against the gold answer, with no contexts involved:
+  a replay drift never blocks the answer metrics, only faithfulness is
+  replay-gated. The retired judged retrieval metrics (`context_recall`,
+  `context_precision`) are no longer computed anywhere — judged calls buy
+  answer quality, not a duplicate of the deterministic retrieval numbers.
+
+Claim-decomposition granularity is the judge block's OPTIONAL `atomicity` /
+`coverage` keys — passed through to both FactualCorrectness instances when set
+(checked against the library's low/high vocabulary at construction), the
+library's own defaults whenever the block stays silent (call-spend honesty).
+
 The judge is a plain AsyncOpenAI-compatible construction built ONLY from the
 config's `eval.judge_llm` block — its own provider/base_url/model/key-env
-resolution, never coupled to `serving.llm` (spec user story 23). Temperature
-is PINNED to 0 (determinism like the answering adapters), all three metrics
-are LLM-only, and the `eval.embeddings` block stays intentionally unbound
-this milestone.
+resolution, never coupled to `serving.llm` (ADR-0001). Temperature is PINNED
+to 0 (determinism like the answering adapters).
 
 Transport (ADR-0002, the shared `should_retry` family — no new retry
 taxonomy): the judge rides a real `AsyncOpenAI` subclass whose chat route is
@@ -19,9 +30,9 @@ message/body detail — the OpenRouter daily-quota phrase `per-day` survives
 inside the body JSON) and retried ONLY when the shared classifier says so:
 burst 429s and transient upstream failures (408/425/500/502/503/504, plus an
 HTTP-200 body without the expected `choices` → 502-class) back off
-exponentially (2s, 4s, 8s… capped 30s) within the judge block's own
-`retries` budget; a DAILY-quota 429 is raised immediately — the pass stops
-cleanly, keeping every completed row resumable by appending ragas rows per
+exponentially (2s, 4s, 8s… capped 30s) within the judge block's own `retries`
+budget; a DAILY-quota 429 is raised immediately — the pass stops cleanly,
+keeping every completed row resumable by appending judged rows per
 `(financebench_id, mode)`.
 
 Instructor (the structured-output library ragas 0.4.3 builds on) owns its own
@@ -33,35 +44,41 @@ bridge's `TransportError` as `__cause__`. The runner unwraps that cause
 instead of trusting the wrapper: two retry owners, two different bounded
 budgets — parse re-asks are instructor's, transport retries are ours.
 
-Per-row cost at the ledger's top_k=8 is eleven judge calls: 2 for
-faithfulness (statement generation + NLI verdicts over the joined contexts),
-1 for context recall, and 8 for context precision (ONE verdict per retrieved
-context). A full 74-row pass is therefore ~800+ calls, not the ~220 an
-earlier "≈3 calls/row" estimate assumed — the staged pass paces itself
-through the same free-tier quota the eval ledger was charged for.
+Per-row cost: eight judge calls at most — 2 for faithfulness (statement
+generation + NLI verdicts over the joined contexts), 2 for answer precision
+(decompose the response + NLI against the reference), and 4 for answer recall
+(both directions: the response and the reference are decomposed and
+cross-verified). A staged pass paces itself through the same free-tier quota
+the eval ledger was charged for.
 
-Artifact shape (the base CSV contract is untouched; ragas lives beside it):
-a per-(config, mode) sidecar CSV `<config>_<mode>_ragas.csv` appended keyed
-by (financebench_id, mode) — reruns skip already-judged rows and recompute
-only the missing ones — plus the run summary re-merged with a `ragas` block
-(per-question-type and overall means with ranked/n-a coverage counts), a
-cumulative `<config>_<mode>_ragas_manifest.json` carrying each pass record,
-and console lines under the eval summary.
+Artifact shapes: a per-(config, mode) judge sidecar CSV
+`<config>_<mode>_judge.csv` appended keyed by (financebench_id, mode) —
+reruns skip already-judged rows and judge only the missing ones — with the run
+summary re-merged with a `judge` block (per-question-type and overall means
+with ranked/n-a coverage counts), and a cumulative
+`<config>_<mode>_judge_manifest.json` carrying each pass record. The ledger
+stays the source of truth for the deterministic + answer columns; the report
+and summary CSV surfaces land in later tickets.
 
-Paper contract of a ragas row: `context_replay` records how the judged
-contexts were reconstructed — the base CSV stores only retrieval FINGERPRINTS
+Judged row paper contract: `context_replay` records how the judged contexts
+were reconstructed — the base CSV stores only retrieval FINGERPRINTS
 (doc/page), never chunk bodies, so contexts are replayed with the repo's own
 offline machinery (`retrieval.retriever_from_config` over the sha256 embed
-cache; dense is EXACT-match to the ledger at zero hosted cost). A `set`
-class (RRF equal-score ties replaying in a different order — Qdrant
-tie-order nondeterminism) keeps the rank-BLIND metrics valid (faithfulness
-joins contexts into one blob; context recall judges the gold reference
-against that blob) but ranks nothing; context precision is RANK-SENSITIVE
-(average precision over per-context verdicts in retrieval order), so its
-mean only counts `exact` rows. A `drift` class (neither same order nor same
-chunk set — the corpus or config moved since the base run) writes an n-a row
-rather than judging stale text, and never re-judges (the replay is
-deterministic, so a rerun would only drift again).
+cache; dense is EXACT-match to the ledger at zero hosted cost). An `exact`
+class keeps every metric valid; faithfulness joins the contexts into one
+blob, so a `set` class (RRF equal-score ties replaying in a different order —
+Qdrant tie-order nondeterminism) stays valid for it too. A `drift` class
+(neither same order nor same chunk set — the corpus or config moved since the
+base run) never judges stale text: only faithfulness reads n-a there — the
+answer metrics still judge the stored texts — and the row is never re-judged
+(the replay is deterministic, so a rerun would only drift again).
+
+n-a cells: a judged cell without a finite 0..1 verdict reads `n-a`. Rows not
+exercising the judged capabilities — the insufficiency escape or an empty
+stored/gold text — are appended n-a WITHOUT replay or judge spend (a refusal
+is recorded as "not exercised", never as a zero). A judge-shaped structural
+failure (e.g. the empty-content body) records ITS row n-a and continues the
+pass; only transport failures and the daily-quota 429 stop it.
 
 Telemetry: ragas phones home through `track()` (batched upstream posts) —
 this module sets `RAGAS_DO_NOT_TRACK=true` BEFORE any ragas import, keeping a
@@ -98,35 +115,45 @@ DEFAULT_MAX_TOKENS = 4096  # ragas's 1024 default truncates real-context structu
 BACKOFF_CAP = 30.0  # the same saturation the other adapters use
 DEFAULT_TOP_K = 8  # fallback only; the ledger row's own fingerprint length is used
 
-# The sidecar's column contract: row identity + the three metric names ragas
-# uses + the replay verdict that scopes the context_precision rank sensitivity.
-RAGAS_COLUMNS = (
+# The judge sidecar's column contract (exact, ordered): row identity + the
+# three judged metric names + the replay verdict that renders the faithfulness
+# row readable (drift rows carry n-a faithfulness with real answer metrics).
+JUDGE_COLUMNS = (
     "financebench_id",
     "mode",
     "config",
     "question",
     "type",
     "faithfulness",
-    "context_recall",
-    "context_precision",
+    "answer_precision",
+    "answer_recall",
     "context_replay",
 )
 
-RAGAS_METRICS = ("faithfulness", "context_recall", "context_precision")
-NA = "n-a"  # a metric cell that is not applicable (drift text, empty text, NaN)
+JUDGE_METRICS = ("faithfulness", "answer_precision", "answer_recall")
+
+# The claim-decomposition granularity knobs the judge block MAY carry: both
+# FactualCorrectness instances honor them. Library vocabulary, checked at
+# construction — a mis-typed block must fail before any judge call is spent.
+FACTUAL_KNOBS: dict[str, tuple[str, ...]] = {
+    "atomicity": ("low", "high"),
+    "coverage": ("low", "high"),
+}
+
+NA = "n-a"  # a metric cell that is not applicable (gated row, empty text, NaN)
 
 
-def ragas_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
-    """The per-(config, mode) sidecar CSV the three judged metrics append to."""
-    return Path(results_dir) / f"{config_name}_{mode}_ragas.csv"
+def judge_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
+    """The per-(config, mode) judge sidecar CSV the three judged metrics append to."""
+    return Path(results_dir) / f"{config_name}_{mode}_judge.csv"
 
 
-def ragas_manifest_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
-    """The per-(config, mode) cumulative manifest recording each ragas pass."""
-    return Path(results_dir) / f"{config_name}_{mode}_ragas_manifest.json"
+def judge_manifest_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
+    """The per-(config, mode) cumulative manifest recording each judged pass."""
+    return Path(results_dir) / f"{config_name}_{mode}_judge_manifest.json"
 
 
-# --- the judge transport bridge ------------------------------------------------
+# --- the judge transport bridge -------------------------------------------------
 
 
 def _clip(text: str, limit: int = 500) -> str:
@@ -310,14 +337,18 @@ class JudgeClient(AsyncOpenAI):
         return dict(self._counters)
 
 
-# --- the judge engine ----------------------------------------------------------
+# --- the judge engine -----------------------------------------------------------
 
 
-class RagasJudge:
-    """The three collections metrics over one judge LLM, engine-shaped.
+class JudgeEngine:
+    """The judged metrics over one judge LLM, engine-shaped.
 
-    `score` is one row's awaitable verdict: the three `ascore` calls in order,
-    each returning a ragas `MetricResult` — a 0..1 value, or NaN where ragas
+    `score` is one row's awaitable verdict: `answer_precision` /
+    `answer_recall` from the stored texts (FactualCorrectness — no contexts
+    involved), plus `faithfulness` over the replayed contexts WHEN they are
+    given (`None` marks a context-invalid row — a drifted replay judged
+    nothing with contexts; its faithfulness reads NaN without a judge call).
+    Each verdict is a ragas `MetricResult` — a 0..1 value, or NaN where ragas
     yields nothing (e.g. faithfulness over an answer with no statements).
     Beyond the ragas contract, `calls`/`retries` expose the bridge's exact
     hosted counts and `model` names the judge for run records (never a key).
@@ -341,38 +372,61 @@ class RagasJudge:
         return int(self.client.counters["judge_retries"])
 
     async def score(
-        self, *, user_input: str, response: str, retrieved_contexts: list[str], reference: str
+        self,
+        *,
+        user_input: str,
+        response: str,
+        reference: str,
+        retrieved_contexts: list[str] | None = None,
     ) -> dict[str, float]:
-        """The row's three metric verdicts (NaN where ragas yields none)."""
-        faithful = await self.metrics["faithfulness"].ascore(
-            user_input=user_input, response=response, retrieved_contexts=retrieved_contexts
+        """The row's metric verdicts (NaN where ragas yields none or the row is
+        context-gated)."""
+        faithful = float("nan")
+        if retrieved_contexts is not None:
+            faithful = await self.metrics["faithfulness"].ascore(
+                user_input=user_input,
+                response=response,
+                retrieved_contexts=retrieved_contexts,
+            )
+        precision = await self.metrics["answer_precision"].ascore(
+            response=response, reference=reference
         )
-        recall = await self.metrics["context_recall"].ascore(
-            user_input=user_input,
-            retrieved_contexts=retrieved_contexts,
-            reference=reference,
+        recall = await self.metrics["answer_recall"].ascore(
+            response=response, reference=reference
         )
-        precision = await self.metrics["context_precision"].ascore(
-            user_input=user_input,
-            reference=reference,
-            retrieved_contexts=retrieved_contexts,
-        )
-        verdicts: dict[str, float] = {}
-        for name, result in (
-            ("faithfulness", faithful),
-            ("context_recall", recall),
-            ("context_precision", precision),
-        ):
+        verdicts: dict[str, float] = {"faithfulness": faithful}
+        for name, result in (("answer_precision", precision), ("answer_recall", recall)):
             value = float(result.value)
             verdicts[name] = value if math.isfinite(value) else float("nan")
         return verdicts
+
+
+def _factual_kwargs(block: Mapping[str, Any]) -> dict[str, str]:
+    """The judge block's claim-decomposition granularity knobs for both
+    FactualCorrectness instances — passed through ONLY when set (the library's
+    own defaults must win whenever the block stays silent), values checked
+    against the library's low/high vocabulary so a mis-typed block fails at
+    construction instead of mid-window."""
+    knobs: dict[str, str] = {}
+    for key, vocabulary in FACTUAL_KNOBS.items():
+        if block.get(key) is None or str(block.get(key) or "") == "":
+            continue
+        value = str(block[key])
+        if value not in vocabulary:
+            allowed = " / ".join(vocabulary)
+            raise ValueError(
+                f"eval.judge_llm.{key} must be one of {allowed}, got {value!r} — the "
+                "claim-decomposition granularity speaks the library's vocabulary"
+            )
+        knobs[key] = value
+    return knobs
 
 
 def judge_from_config(
     config: Mapping[str, Any],
     *,
     sleeper: Callable[[float], Awaitable[None]] | None = None,
-) -> RagasJudge:
+) -> JudgeEngine:
     """The judge the config's `eval.judge_llm` block describes — its OWN block.
 
     Provider details live only here (ADR-0001): base_url (normalized by the
@@ -380,8 +434,10 @@ def judge_from_config(
     of the block (ragas's own default is 0.01 — determinism pins it), the
     retry budget, the per-request timeout, and the API key resolved through
     the block (literal `api_key` wins, else the `api_key_env` indirection —
-    the key is never printed, logged, or stored). Judging is an LLM-only pass:
-    the `eval.embeddings` block exists but is unbound this milestone.
+    the key is never printed, logged, or stored). The judged metrics: plain
+    `Faithfulness` plus `FactualCorrectness` in the two answer modes
+    (`precision` → `answer_precision`, `recall` → `answer_recall`), both
+    carrying the block's OPTIONAL atomicity/coverage knobs.
     """
     from ragas.llms import llm_factory
 
@@ -419,50 +475,25 @@ def judge_from_config(
         max_tokens=int(block.get("max_tokens") or DEFAULT_MAX_TOKENS),
     )
     from ragas.llms.base import InstructorBaseRagasLLM
-    from ragas.metrics.collections import ContextPrecision, ContextRecall, Faithfulness
+    from ragas.metrics.collections import FactualCorrectness, Faithfulness
 
     if not isinstance(llm, InstructorBaseRagasLLM):
         raise ValueError(
             f"judge construction failed: {type(llm).__name__} is not the modern "
             "InstructorBaseRagasLLM (the deprecated wrapper path must not appear)"
         )
+    granularity = _factual_kwargs(block)
     metrics: dict[str, Any] = {
         "faithfulness": Faithfulness(llm=llm),
-        "context_recall": ContextRecall(llm=llm),
-        "context_precision": ContextPrecision(llm=llm),
+        # one FactualCorrectness instance per answer mode: precision and recall
+        # judge the stored answer against the gold answer — no contexts involved.
+        "answer_precision": FactualCorrectness(llm=llm, mode="precision", **granularity),
+        "answer_recall": FactualCorrectness(llm=llm, mode="recall", **granularity),
     }
-    return RagasJudge(client=client, llm=llm, metrics=metrics)
+    return JudgeEngine(client=client, llm=llm, metrics=metrics)
 
 
-# --- row → ragas Sample mapping ------------------------------------------------
-
-
-def row_sample(row: Mapping[str, Any], contexts: Sequence[str]) -> Any:
-    """One ragas `SingleTurnSample` out of one ledger row + replayed contexts.
-
-    The mapping: user_input = the Question's text, response = the ANSWER the
-    base run produced, retrieved_contexts = the replayed chunk texts in
-    retrieval order, reference = the gold answer. Reference-based: the judged
-    retrieval quality is claimed against the gold answer, not the model's.
-    """
-    from ragas.dataset_schema import SingleTurnSample
-
-    return SingleTurnSample(
-        user_input=str(row["question"]),
-        retrieved_contexts=[str(context) for context in contexts],
-        response=str(row["answer"]),
-        reference=str(row["gold_answer"]),
-    )
-
-
-def ragas_dataset(samples: Sequence[Any]) -> Any:
-    """The rows bundled as ragas's collections `EvaluationDataset` (modern API)."""
-    from ragas.dataset_schema import EvaluationDataset
-
-    return EvaluationDataset(samples=list(samples))
-
-
-# --- context fingerprint replay ------------------------------------------------
+# --- context fingerprint replay -------------------------------------------------
 
 
 def stored_pairs(row: Mapping[str, Any]) -> list[tuple[str, int]]:
@@ -479,16 +510,18 @@ def stored_pairs(row: Mapping[str, Any]) -> list[tuple[str, int]]:
 def replay_class(chunks: Sequence[Chunk], row: Mapping[str, Any]) -> str:
     """How the replayed chunks compare with the ledger row's fingerprint:
 
-    - `exact`: identifiers AND order match — every metric valid; context
-      precision counts (its only rank-honest input).
+    - `exact`: identifiers AND order match — every metric valid; faithfulness
+      rides the contexts as replayed.
     - `set`: same (doc, page) multiset, different order — Qdrant's RRF
-      equal-score ties may replay differently across restarts. The rank-blind
-      metrics (faithfulness joins the contexts into one blob; context recall
-      judges the gold against that blob) stay valid; context precision is
-      rank-sensitive, so its summary mean does not count `set` rows.
-    - `drift`: neither — the corpus or config moved since the base run; the
-      row is written never-rewritten with n-a metrics instead of judging
-      stale text (and never re-judged: the replay is deterministic).
+      equal-score ties may replay differently across restarts. Faithfulness
+      joins the contexts into one rank-blind blob, so it stays valid over the
+      set order; nothing judged here counts ranks (the judged retrieval
+      metrics that needed them are retired).
+    - `drift`: neither — the corpus or config moved since the base run. The
+      context TEXT may be stale, so faithfulness reads n-a rather than
+      judging stale text — while the stored answer vs the gold answer (no
+      contexts needed) is still judged. The row is never re-judged: the
+      replay is deterministic, so a rerun would only drift again.
     """
     replay = [(str(chunk.doc_name), int(chunk.page)) for chunk in chunks]
     stored = stored_pairs(row)
@@ -499,11 +532,11 @@ def replay_class(chunks: Sequence[Chunk], row: Mapping[str, Any]) -> str:
     return "drift"
 
 
-# --- artifact mechanics: the sidecar CSV ---------------------------------------
+# --- artifact mechanics: the judge sidecar CSV ----------------------------------
 
 
 def judged_keys(csv_path: Path | str) -> set[tuple[str, str]]:
-    """The (financebench_id, mode) ragas rows already judged — the resume set."""
+    """The (financebench_id, mode) judged rows already present — the resume set."""
     from rag_core.eval import read_csv_rows
 
     return {
@@ -513,13 +546,13 @@ def judged_keys(csv_path: Path | str) -> set[tuple[str, str]]:
     }
 
 
-def append_ragas_row(csv_path: Path | str, row: Mapping[str, str]) -> None:
-    """Append one ragas row; the header is written only with the first row ever."""
+def append_judge_row(csv_path: Path | str, row: Mapping[str, str]) -> None:
+    """Append one judged row; the header is written only with the first row ever."""
     path = Path(csv_path)
     fresh_file = not path.is_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8", newline="") as sink:
-        writer = csv.DictWriter(sink, fieldnames=RAGAS_COLUMNS, extrasaction="raise")
+        writer = csv.DictWriter(sink, fieldnames=JUDGE_COLUMNS, extrasaction="raise")
         if fresh_file:
             writer.writeheader()
         writer.writerow(dict(row))
@@ -534,34 +567,29 @@ def _format_metric(value: Any) -> str:
     return f"{number:.4f}" if math.isfinite(number) else NA
 
 
-# --- the summary merge ---------------------------------------------------------
+# --- the judged summary block ---------------------------------------------------
 
 
-def _ragas_means(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Per-metric mean/coverage over one row group, rank-aware.
+def _judge_means(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Per-metric mean/coverage over one row group.
 
-    faithfulness/context_recall are rank-blind (joined blobs): every replay
-    class with a finite value counts. context_precision is rank-sensitive:
-    ONLY `exact` rows count (a `set` row's retrieval order is not the
-    fingerprint's order). NaN cells and n-a rows report their counts too.
+    All three judged metrics are rank-free: every finite 0..1 verdict counts —
+    a `set` row's faithfulness (joined blob) and a drift row's answer
+    precision/recall (judged from the stored texts) included. n-a cells are
+    counted out AND up, so a small never masquerades as a rate.
     """
     block: dict[str, Any] = {}
-    for name in RAGAS_METRICS:
+    for name in JUDGE_METRICS:
         values: list[float] = []
         na = 0
         for row in rows:
-            raw = str(row.get(name) or "").strip()
             value: float | None = None
             try:
-                candidate = float(raw)
+                candidate = float(str(row.get(name) or "").strip())
             except ValueError:
                 candidate = None
             if candidate is not None and math.isfinite(candidate):
                 value = candidate
-            if value is not None and name == "context_precision" and str(
-                row.get("context_replay") or ""
-            ) != "exact":
-                value = None  # rank-sensitive metric, unranked order: no precision
             if value is None:
                 na += 1
             else:
@@ -579,17 +607,17 @@ def _ragas_means(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return block
 
 
-def summarize_ragas(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The ragas summary block: per-question-type + overall means with coverage
-    counts, and the replay-class ledger of the contexts actually judged."""
+def summarize_judge(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The judged summary block: per-question-type + overall means with coverage
+    counts, and the replay-class ledger of the contexts actually replayed."""
     by_type: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in rows:
         by_type[str(row.get("type") or "")].append(row)
-    overall = _ragas_means(rows)
+    overall = _judge_means(rows)
     return {
         "rows": len(rows),
         "by_question_type": {
-            question_type: _ragas_means(type_rows)
+            question_type: _judge_means(type_rows)
             for question_type, type_rows in sorted(by_type.items())
         },
         "overall": overall,
@@ -597,17 +625,18 @@ def summarize_ragas(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def merge_with_summary(
-    summary: Mapping[str, Any], ragas_summary: Mapping[str, Any]
+    summary: Mapping[str, Any], judge_summary: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The base summary extended with the `ragas` block (the base block's shape
-    and values are untouched — the qualitative layer rides after them)."""
+    """The base summary extended with the `judge` block (the base block's shape
+    and values are untouched — the judged layer rides after them)."""
     merged = dict(summary)
-    merged["ragas"] = dict(ragas_summary)
+    merged["judge"] = dict(judge_summary)
     return merged
 
 
-def format_ragas_summary(ragas_summary: Mapping[str, Any]) -> str:
+def format_judge_summary(judge_summary: Mapping[str, Any]) -> str:
     """The console lines under the eval summary (ASCII-safe), one per group."""
+
     def line(label: str, block: Mapping[str, Any], suffix: str = "") -> str:
         def mean(name: str, entry: Mapping[str, Any] | None = None) -> str:
             entry = (entry or block).get(name) or {}
@@ -618,20 +647,18 @@ def format_ragas_summary(ragas_summary: Mapping[str, Any]) -> str:
         replay = block["context_replay"]
         return (
             f"{label:<20} {judged:>4} faith {mean('faithfulness'):>6} "
-            f"recall {mean('context_recall'):>6} prec {mean('context_precision'):>6} "
-            f"| rank counts {block['faithfulness']['ranked']}/"
-            f"{block['context_precision']['ranked']} (faith/prec) "
+            f"prec {mean('answer_precision'):>6} recall {mean('answer_recall'):>6} "
             f"| replay e/s/d {replay['exact']}/{replay['set']}/{replay['drift']}{suffix}"
         )
 
-    lines = [f"== ragas — rows judged so far: {ragas_summary['rows']} =="]
-    for question_type, block in ragas_summary["by_question_type"].items():
+    lines = [f"== judge — rows judged so far: {judge_summary['rows']} =="]
+    for question_type, block in judge_summary["by_question_type"].items():
         lines.append(line(question_type, block))
-    lines.append(line("overall", ragas_summary["overall"]))
+    lines.append(line("overall", judge_summary["overall"]))
     return "\n".join(lines)
 
 
-# --- the pass runner -----------------------------------------------------------
+# --- the pass runner ------------------------------------------------------------
 
 
 def _now(now: Callable[[], datetime] | None = None) -> str:
@@ -675,7 +702,39 @@ def _stop_reason(error: BaseException) -> tuple[str, str]:
     return "judge-error", f"{type(error).__name__}: {error}"[:400]
 
 
-def run_ragas(
+def _record_row(
+    row: Mapping[str, Any], *, mode: str, config_name: str, verdict: str,
+    verdicts: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    """One sidecar row: identity + the judged metrics (all n-a when no verdict
+    exists — a gated row, a judge-error row) + the replay verdict."""
+    def judged_metrics() -> dict[str, str]:
+        """The judged cells from the engine's verdicts (n-a placeholders when
+        the row is gated or structurally failed before a verdict existed)."""
+        if verdicts is None:
+            return {
+                "faithfulness": NA,
+                "answer_precision": NA,
+                "answer_recall": NA,
+            }
+        return {
+            "faithfulness": _format_metric(verdicts["faithfulness"]),
+            "answer_precision": _format_metric(verdicts["answer_precision"]),
+            "answer_recall": _format_metric(verdicts["answer_recall"]),
+        }
+
+    return {
+        "financebench_id": str(row["financebench_id"]),
+        "mode": mode,
+        "config": config_name,
+        "question": str(row["question"]),
+        "type": str(row.get("type") or ""),
+        **judged_metrics(),
+        "context_replay": verdict,
+    }
+
+
+def run_judge(
     config: Mapping[str, Any],
     *,
     mode: str,
@@ -685,17 +744,21 @@ def run_ragas(
     judge_factory: Callable[[Mapping[str, Any]], Any] | None = None,
     now: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
-    """Judge one mode's completed eval rows with the three ragas metrics.
+    """Judge one mode's completed eval rows with the judged suite.
 
-    Resumable and append-only: base rows whose (financebench_id, mode) ragas
+    Resumable and append-only: base rows whose (financebench_id, mode) judge
     row already exists are skipped; the rest are judged in ledger order —
-    chunks replayed offline first (fingerprint class recorded), then the
-    metrics' judge calls under the shared retry policy. A daily-quota 429
-    stops CLEANLY with every completed row kept and the remaining ids
-    recorded; a judge-SHAPED structural failure (empty-content body, the
-    poisoned thread it produces) records ITS row n-a and continues — a retry
-    cannot fix it and the other rows stay judgeable; genuine transport
-    failures stop loudly (the CLI maps both to a non-zero exit). Returns the
+    faithfulness rides the contexts replayed offline first (fingerprint class
+    recorded; a drift row's faithfulness reads n-a and never judges stale
+    text), while `answer_precision` / `answer_recall` are judged from the
+    stored answer vs the gold answer DIRECTLY, no contexts involved. A
+    daily-quota 429 stops CLEANLY with every completed row kept and the
+    remaining ids recorded; a judge-SHAPED structural failure (empty-content
+    body, the poisoned thread it produces) records ITS row n-a and continues —
+    a retry cannot fix it and the other rows stay judgeable; genuine transport
+    failures stop loudly (the CLI maps both to a non-zero exit). Rows not
+    exercising the judged capabilities (insufficiency escape, empty stored or
+    gold text) are appended n-a without replay or judge spend. Returns the
     pass record (counts, stop, paths) — never a key. The retriever is the
     same engine the base run answered with (tests inject fakes; the live path
     re-uses `run_eval`'s engine so the embed cache replays every question at
@@ -709,11 +772,11 @@ def run_ragas(
     base_rows = read_csv_rows(base_csv)
     in_play = {str(fid) for fid in ids}
     scoped = [row for row in base_rows if str(row["financebench_id"]) in in_play]
-    ragas_path = ragas_csv_path(results_dir, config_name, mode)
-    already_judged = judged_keys(ragas_path)
+    judge_path = judge_csv_path(results_dir, config_name, mode)
+    already_judged = judged_keys(judge_path)
     todo = [row for row in scoped if (str(row["financebench_id"]), mode) not in already_judged]
     print(
-        f"== ragas pass — config={config_name} | mode={mode} | ledger rows: {len(scoped)} "
+        f"== judge pass — config={config_name} | mode={mode} | ledger rows: {len(scoped)} "
         f"(previously judged: {len(scoped) - len(todo)}; to judge: {len(todo)}) =="
     )
 
@@ -724,8 +787,9 @@ def run_ragas(
         "ledger_rows_in_play": len(scoped),
         "rows_judged": 0,
         "rows_already_judged": len(scoped) - len(todo),
-        "rows_drift": 0,
-        "rows_text_missing": 0,
+        "rows_drift": 0,  # judged with faithfulness n-a (answer metrics are real values)
+        "rows_insufficient": 0,  # the insufficiency escape: not exercised, never scored
+        "rows_text_missing": 0,  # empty stored/gold text: never replayed or judged
         "rows_judge_error": 0,
         "judge_error_ids": [],
         "judge_error_detail": "",
@@ -747,8 +811,32 @@ def run_ragas(
     async def _pass() -> None:
         for position, row in enumerate(todo, start=1):
             fid = str(row["financebench_id"])
-            verdict = ""  # set by the replay below; a pre-replay error leaves it empty
+            verdict = ""  # set by the replay below; a gated row records n-a instead
             try:
+                answer_text = str(row.get("answer") or "")
+                gold_text = str(row.get("gold_answer") or "")
+                if (
+                    str(row.get("insufficient") or "").strip().lower() == "true"
+                    or not answer_text.strip()
+                    or not gold_text.strip()
+                ):
+                    if not answer_text.strip() or not gold_text.strip():
+                        record["rows_text_missing"] += 1
+                        reason = "empty text"
+                    else:
+                        record["rows_insufficient"] += 1
+                        reason = "insufficiency escape"
+                    append_judge_row(
+                        judge_path, _record_row(
+                            row, mode=mode, config_name=config_name,
+                            verdict=verdict or NA,
+                        )
+                    )
+                    print(
+                        f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
+                        f"not judged: {reason}"
+                    )
+                    continue
                 fingerprint = stored_pairs(row)
                 chunks = retriever.retrieve(
                     str(row["question"]),
@@ -757,62 +845,39 @@ def run_ragas(
                     top_k=max(1, len(fingerprint)),
                 )
                 verdict = replay_class(chunks, row)
-                answer_text = str(row.get("answer") or "")
-                gold_text = str(row.get("gold_answer") or "")
-                if verdict == "drift" or not answer_text.strip() or not gold_text.strip():
-                    if verdict == "drift":
-                        record["rows_drift"] += 1
-                    else:
-                        record["rows_text_missing"] += 1
-                    append_ragas_row(
-                        ragas_path,
-                        {
-                            "financebench_id": fid,
-                            "mode": mode,
-                            "config": config_name,
-                            "question": str(row["question"]),
-                            "type": str(row.get("type") or ""),
-                            "faithfulness": NA,
-                            "context_recall": NA,
-                            "context_precision": NA,
-                            "context_replay": verdict,
-                        },
-                    )
-                    print(
-                        f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
-                        f"not judged: {'replay drift' if verdict == 'drift' else 'empty text'}"
-                    )
-                    continue
-                samples = [row_sample(row, [chunk.text for chunk in chunks])]
-                dataset = ragas_dataset(samples)
-                sample = dataset.samples[0]
+                if verdict == "drift":
+                    record["rows_drift"] += 1
+                    contexts: list[str] | None = None  # no stale text rides to the judge
+                else:
+                    contexts = [chunk.text for chunk in chunks]
                 verdicts = await engine.score(
-                    user_input=str(sample.user_input),
-                    response=str(sample.response),
-                    retrieved_contexts=list(sample.retrieved_contexts or []),
-                    reference=str(sample.reference),
+                    user_input=str(row["question"]),
+                    response=answer_text,
+                    reference=gold_text,
+                    retrieved_contexts=contexts,
                 )
-                append_ragas_row(
-                    ragas_path,
-                    {
-                        "financebench_id": fid,
-                        "mode": mode,
-                        "config": config_name,
-                        "question": str(row["question"]),
-                        "type": str(row.get("type") or ""),
-                        "faithfulness": _format_metric(verdicts["faithfulness"]),
-                        "context_recall": _format_metric(verdicts["context_recall"]),
-                        "context_precision": _format_metric(verdicts["context_precision"]),
-                        "context_replay": verdict,
-                    },
+                append_judge_row(
+                    judge_path,
+                    _record_row(
+                        row, mode=mode, config_name=config_name, verdict=verdict,
+                        verdicts=verdicts,
+                    ),
                 )
                 record["rows_judged"] += 1
-                print(
-                    f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
-                    f"replay {verdict} | faith {verdicts['faithfulness']:.4f} "
-                    f"| recall {verdicts['context_recall']:.4f} "
-                    f"| prec {verdicts['context_precision']:.4f}"
-                )
+                if contexts is not None:
+                    print(
+                        f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
+                        f"replay {verdict} | faith {verdicts['faithfulness']:.4f} "
+                        f"| prec {verdicts['answer_precision']:.4f} "
+                        f"| recall {verdicts['answer_recall']:.4f}"
+                    )
+                else:
+                    print(
+                        f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
+                        f"replay drift | faith n-a (stale text never judged) "
+                        f"| prec {verdicts['answer_precision']:.4f} "
+                        f"| recall {verdicts['answer_recall']:.4f}"
+                    )
             except Exception as exc:  # noqa: BLE001 — the stop verdict classifies below
                 reason, detail = _stop_reason(exc)
                 if reason == "judge-error":
@@ -823,19 +888,9 @@ def run_ragas(
                     record["rows_judge_error"] += 1
                     record["judge_error_ids"].append(fid)
                     record["judge_error_detail"] = detail
-                    append_ragas_row(
-                        ragas_path,
-                        {
-                            "financebench_id": fid,
-                            "mode": mode,
-                            "config": config_name,
-                            "question": str(row["question"]),
-                            "type": str(row.get("type") or ""),
-                            "faithfulness": NA,
-                            "context_recall": NA,
-                            "context_precision": NA,
-                            "context_replay": verdict,
-                        },
+                    append_judge_row(
+                        judge_path,
+                        _record_row(row, mode=mode, config_name=config_name, verdict=verdict),
                     )
                     print(
                         f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
@@ -859,9 +914,9 @@ def run_ragas(
     record["judge_calls"] = engine.calls
     record["judge_retries"] = engine.retries
 
-    ragas_rows = [row for row in read_csv_rows(ragas_path) if row.get("financebench_id")]
-    ragas_summary = summarize_ragas(ragas_rows)
-    record["ragas_summary"] = ragas_summary
+    judge_rows = [row for row in read_csv_rows(judge_path) if row.get("financebench_id")]
+    judge_summary = summarize_judge(judge_rows)
+    record["judge_summary"] = judge_summary
     summary_path = results_dir / f"{config_name}_{mode}_summary.json"
     base_summary = summarize(
         read_csv_rows(base_csv),
@@ -869,21 +924,21 @@ def run_ragas(
         mode=mode,
         top_k=int((config.get("retrieval") or {}).get("top_k") or DEFAULT_TOP_K),
     )
-    _write_json(summary_path, merge_with_summary(base_summary, ragas_summary))
-    if ragas_rows:
-        print(format_ragas_summary(ragas_summary))
+    _write_json(summary_path, merge_with_summary(base_summary, judge_summary))
+    if judge_rows:
+        print(format_judge_summary(judge_summary))
     if record["stop"]["reason"] == "daily-quota-429":
         print(
-            "STOP: judge daily quota reached — ragas rows judged so far are kept "
+            "STOP: judge daily quota reached — judged rows so far are kept "
             "(append-only); rerun the same --ragas command to resume."
         )
 
-    manifest_path = ragas_manifest_path(results_dir, config_name, mode)
+    manifest_path = judge_manifest_path(results_dir, config_name, mode)
     write_manifest(
         manifest_path,
         record={
-            **{k: v for k, v in record.items() if k != "ragas_summary"},
-            "csv": str(ragas_path),
+            **{k: v for k, v in record.items() if k != "judge_summary"},
+            "csv": str(judge_path),
             "summary": str(summary_path),
         },
         base={
@@ -891,10 +946,10 @@ def run_ragas(
             "mode": mode,
             "judge_model": record.get("judge_model", ""),
             "resume_key": "(financebench_id, mode)",
-            "metrics": list(RAGAS_METRICS),
+            "metrics": list(JUDGE_METRICS),
         },
     )
-    record["csv"] = str(ragas_path)
+    record["csv"] = str(judge_path)
     record["summary"] = str(summary_path)
     record["manifest"] = str(manifest_path)
     return record

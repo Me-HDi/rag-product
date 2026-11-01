@@ -623,13 +623,15 @@ def run_eval(
     once from config for the live path (one embedder, one cache) and injected
     into every call.
 
-    With `ragas=True` every mode's completed ledger extends with the three
-    judged ragas metrics (`rag_core.judging`, ticket 08): chunks replayed
-    offline from the embed cache, judged per row through the config's OWN
-    `eval.judge_llm` block, appended to a per-(config, mode) ragas sidecar CSV
-    keyed by (financebench_id, mode) — resumable the same way. The pass
-    record rides on each mode's run outcome under `ragas`; a daily-quota 429
-    there stops the judging cleanly (exit stays 0 per the CLI mapping).
+    With `ragas=True` every mode's completed ledger extends with the judged
+    suite (`rag_core.judging`, ticket 01): `faithfulness` rides contexts
+    replayed offline from the embed cache (a drifted replay reads it n-a),
+    while `answer_precision` / `answer_recall` are judged from the stored
+    answer vs the gold answer — no contexts involved. Rows append to a
+    per-(config, mode) judge sidecar CSV keyed by (financebench_id, mode) —
+    resumable the same way. The pass record rides on each mode's run outcome
+    under `ragas`; a daily-quota 429 there stops the judging cleanly (exit
+    stays 0 per the CLI mapping).
     """
     questions = json.loads(Path(eval_set_path).read_text(encoding="utf-8"))
     ids, by_id = select_identities(questions, ids_file=ids_file, limit=limit)
@@ -686,7 +688,7 @@ def run_eval(
         from rag_core import judging
 
         for mode, outcome in zip(modes, outcomes):
-            outcome["ragas"] = judging.run_ragas(
+            outcome["ragas"] = judging.run_judge(
                 config,
                 mode=mode,
                 ids=ids,
