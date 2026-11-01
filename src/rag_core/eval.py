@@ -59,6 +59,18 @@ state (done vs remaining) printed and stored in the run manifest; transient
 backoff). Run metadata — resolved config name, model names, mode, top_k, date,
 the exact Question ids in play, and request-count lower bounds (retries are not
 instrumented) — travels in the run manifest and the summary file.
+The judged pass rides the runner as a BUILT-IN rail (`--judge
+none|dense|hybrid|both`, default `both`, replacing the old `--ragas` flag):
+after every answer pass, the modes BOTH selected by `--judge` AND answered run
+their judged pass (`rag_core.judging.run_judge`) — an append-only judge sidecar
+per (config, mode) resumed by (financebench_id, mode) exactly like the ledger;
+each pass's record (exact judge calls/retries, remaining ids on a stop, the
+sidecar path) lands in the per-(config, mode) judged manifest and on the run
+outcome's `runs[i]["judge"]`. `--judge none` is a deterministic-only round:
+zero judge calls, no judged artifacts. A judged daily-quota 429 stops the pass
+cleanly keeping every judged row (resumable); judged transport failures exit
+non-zero. `--mode` and `--judge` stay orthogonal
+(`--mode hybrid --judge both` answers and judges hybrid only).
 `--mark-baseline` writes `results/eval/baseline.json`, the durable,
 self-describing pointer at THE official baseline-to-beat (the dense run); a
 later run supersedes the baseline by writing a new one.
@@ -85,6 +97,22 @@ DEFAULT_RESULTS_DIR = Path("results") / "eval"
 BASELINE_FILE = "baseline.json"
 DEFAULT_TOP_K = 8
 DEFAULT_ANSWER_LIMIT = 1
+
+# --- the judged rail: --judge none|dense|hybrid|both --------------------------
+
+JUDGE_CHOICES = ("none", "dense", "hybrid", "both")
+
+# The judged modes each --judge choice selects: none keeps the round
+# deterministic-only (zero judge calls, no judged artifacts); dense/hybrid
+# narrow the judged spend at one mode; both (the DEFAULT) judges every mode the
+# run answered. --mode and --judge stay orthogonal: a mode's judged pass runs
+# only when it was BOTH answered (in `modes`) and selected here.
+JUDGED_MODES: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "dense": ("dense",),
+    "hybrid": ("hybrid",),
+    "both": ("dense", "hybrid"),
+}
 
 # --- numeric extraction -------------------------------------------------------
 
@@ -607,7 +635,7 @@ def run_eval(
     retriever: Any | None = None,
     mark_baseline: bool = False,
     now: Callable[[], datetime] | None = None,
-    ragas: bool = False,
+    judge: str = "both",
     judge_factory: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Run the eval set (or the selected ids) per mode; write artifacts; return outcomes.
@@ -623,16 +651,26 @@ def run_eval(
     once from config for the live path (one embedder, one cache) and injected
     into every call.
 
-    With `ragas=True` every mode's completed ledger extends with the judged
-    suite (`rag_core.judging`, ticket 01): `faithfulness` rides contexts
-    replayed offline from the embed cache (a drifted replay reads it n-a),
-    while `answer_precision` / `answer_recall` are judged from the stored
-    answer vs the gold answer — no contexts involved. Rows append to a
-    per-(config, mode) judge sidecar CSV keyed by (financebench_id, mode) —
-    resumable the same way. The pass record rides on each mode's run outcome
-    under `ragas`; a daily-quota 429 there stops the judging cleanly (exit
-    stays 0 per the CLI mapping).
+    The judged pass is the runner's BUILT-IN rail: `judge` selects which modes
+    get it (`none`|`dense`|`hybrid`|`both`, default `both` — the CLI's `--judge`
+    choices), each pass runs `rag_core.judging.run_judge` over that mode's
+    completed ledger (`faithfulness` rides contexts replayed offline from the
+    embed cache — a drifted replay reads it n-a — while `answer_precision` /
+    `answer_recall` judge the stored answer vs the gold answer with no
+    contexts). Judged rows append to the per-(config, mode) judge sidecar
+    resumed by `(financebench_id, mode)`; the judged pass record (exact
+    judge-call counts, remaining ids on a stop, the sidecar path) lands in the
+    judged manifest and on the run outcome under `runs[i]["judge"]`. A judged
+    daily-quota 429 stops cleanly (the CLI exits 0); transport failures stop
+    loudly. The judged passes run AFTER every answer pass (two answer passes
+    then two judged passes for `--mode both`), and the baseline is marked last
+    when asked.
     """
+    judged_wants = JUDGED_MODES.get(judge)
+    if judged_wants is None:
+        raise ValueError(
+            f"judge must be one of {', '.join(JUDGE_CHOICES)}, got {judge!r}"
+        )
     questions = json.loads(Path(eval_set_path).read_text(encoding="utf-8"))
     ids, by_id = select_identities(questions, ids_file=ids_file, limit=limit)
     offset = int(config["gold_page_offset"])
@@ -671,6 +709,24 @@ def run_eval(
         )
         for mode in modes
     ]
+    if judged_wants:
+        # The judged rail per (answer pass → judged pass) mode order: every
+        # answer pass first (modes in `--mode` order), then each selected AND
+        # answered mode's judged pass — dense before hybrid — so a round's
+        # answering budget is spent before its judging budget.
+        from rag_core import judging
+
+        for mode, outcome in zip(modes, outcomes):
+            if mode in judged_wants:
+                outcome["judge"] = judging.run_judge(
+                    config,
+                    mode=mode,
+                    ids=ids,
+                    results_dir=results_dir,
+                    retriever=engine,
+                    judge_factory=judge_factory,
+                    now=now,
+                )
     if mark_baseline:
         primary = outcomes[0]
         summary_path = Path(primary["summary_path"])
@@ -684,19 +740,6 @@ def run_eval(
             question_ids=primary["ids_in_play"],
             now=now,
         )
-    if ragas:
-        from rag_core import judging
-
-        for mode, outcome in zip(modes, outcomes):
-            outcome["ragas"] = judging.run_judge(
-                config,
-                mode=mode,
-                ids=ids,
-                results_dir=results_dir,
-                retriever=engine,
-                judge_factory=judge_factory,
-                now=now,
-            )
     return {
         "config": str(config.name),
         "models": models,

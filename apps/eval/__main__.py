@@ -4,19 +4,23 @@
 through `rag_core.pipeline.answer` (temperature 0 is pinned at the adapter) and
 scoring each row deterministically. Flags: `--config` names the config the run
 records everywhere (artifacts are per-(config, mode)); `--mode dense|hybrid|both`
-compares retrieval strategies on the same Questions; `--limit N` caps the
-Question count for fast iteration (head of the stable id order — deterministic,
-never random); `--ids-file PATH` selects a committed id list (the day-samples;
-future days add ids without overlap); `--mark-baseline` writes
-`results/eval/baseline.json` marking this run's artifacts as THE official
-baseline-to-beat after the run.
+compares retrieval strategies on the same Questions; `--judge none|dense|hybrid|both`
+(default `both`) runs each answered mode's judged pass automatically after the
+answer passes — `none` keeps the round deterministic-only, dense/hybrid narrow
+the judged spend; `--limit N` caps the Question count for fast iteration (head
+of the stable id order — deterministic, never random); `--ids-file PATH` selects
+a committed id list (the day-samples; future days add ids without overlap);
+`--mark-baseline` writes `results/eval/baseline.json` marking this run's
+artifacts as THE official baseline-to-beat after the run.
 
 Artifacts land under `results/eval/`: the per-Question CSV (append-only,
 resumable — rows key on (financebench_id, mode) and are never rewritten), the
 JSON summary beside it, the cumulative per-(config, mode) manifest carrying the
-run records and request-count lower bounds, and the stage logs JSONL appended
-per run. The `rag_core.eval` module holds every metric and the runner; this
-app is thin argv wiring (spec: the CLI layer adds no separate seam).
+run records and request-count lower bounds — plus, whenever the judged pass
+ran, the judge sidecar CSV and judged manifest per (config, mode), resumable the
+same way — and the stage logs JSONL appended per run. The `rag_core.eval` module
+holds every metric and the runner; this app is thin argv wiring (spec: the CLI
+layer adds no separate seam).
 """
 
 from __future__ import annotations
@@ -76,15 +80,18 @@ def build_parser() -> argparse.ArgumentParser:
         "artifacts as the official baseline-to-beat.",
     )
     run.add_argument(
-        "--ragas",
-        action="store_true",
-        default=False,
-        help="After the base pass, judge the three ragas metrics (faithfulness, "
-        "context recall, context precision) over the completed rows, replaying "
-        "their contexts offline and appending a per-(config, mode) ragas CSV "
-        "keyed by (financebench_id, mode). The judge is the config's OWN "
-        "eval.judge_llm endpoint, never serving.llm; a daily-quota 429 stops "
-        "the judging cleanly (resumable; exit stays 0).",
+        "--judge",
+        choices=("none", "dense", "hybrid", "both"),
+        default="both",
+        help="Which answered modes the judged pass scores (faithfulness, "
+        "answer_precision, answer_recall) after their answer pass, judging over "
+        "the config's OWN eval.judge_llm endpoint and appending a per-(config, "
+        "mode) judge sidecar CSV keyed by (financebench_id, mode) — resumable "
+        "the same way the ledger is. none keeps the round deterministic-only "
+        "(zero judge calls, no judged artifacts); dense/hybrid narrow the "
+        "judged spend to one mode; both (default) judges every answered mode. "
+        "A daily-quota 429 stops the judging cleanly (rows kept, resume state "
+        "printed, exit stays 0); other transport failures exit non-zero.",
     )
     run.add_argument(
         "--results-dir",
@@ -110,15 +117,15 @@ def run_run(args: argparse.Namespace) -> int:
         limit=args.limit,
         results_dir=results_dir,
         mark_baseline=args.mark_baseline,
-        ragas=args.ragas,
+        judge=args.judge,
     )
     configure_run_logging(None)
     reasons = sorted({run["stop"]["reason"] for run in outcome["runs"]})
     for mode_run in outcome["runs"]:
-        ragas = mode_run.get("ragas")
-        if ragas:
-            reasons.append(ragas["stop"]["reason"])
-    # daily-quota 429s (answer or judge side) are normal stopping conditions
+        judged = mode_run.get("judge")
+        if judged:
+            reasons.append(judged["stop"]["reason"])
+    # daily-quota 429s (answer or judged side) are normal stopping conditions
     # (rows + resume state kept); a transport or judge error the backoff could
     # not absorb leaves the run failing loudly
     return 1 if ({"transport-error", "judge-error"} & set(reasons)) else 0

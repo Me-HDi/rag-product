@@ -3,9 +3,10 @@
 All offline: the openai SDK exceptions a judge call can raise are CONSTRUCTED
 locally and fed through the bridge (never sent), ragas/instructor are imported
 for real (offline-safe imports), and the pass seam is `rag_core.judging.run_judge`
-via `rag_core.eval.run_eval(ragas=True)` with a canned-answer base pass, a replay
-retriever fake, and an injected judge engine — the same seams `eval run --ragas`
-wires for the live path.
+via `rag_core.eval.run_eval(judge=...)` — the judged rail is the runner's BUILT-IN
+default (`both`, ticket 02) — with a canned-answer base pass, a replay retriever
+fake, and an injected judge engine — the same seams `eval run --judge` wires for
+the live path.
 """
 
 import csv
@@ -673,7 +674,7 @@ def test_judge_from_config_serving_llm_stays_uncoupled():
 
 
 def run_full(tmp_path, *, judge, retriever=None, answers=None):
-    """run_eval with a canned base pass AND the judged pass appended."""
+    """run_eval with a canned base pass; the judged pass rides the built-in `both` default."""
     return eval_module.run_eval(
         judge_config(),
         modes=("dense",),
@@ -681,7 +682,6 @@ def run_full(tmp_path, *, judge, retriever=None, answers=None):
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(answers if answers is not None else ANSWERS),
         retriever=retriever if retriever is not None else base_retriever(),
-        ragas=True,
         judge_factory=lambda config: judge,
     )
 
@@ -715,7 +715,7 @@ def test_run_judge_judges_completed_rows_into_the_judge_sidecar(tmp_path):
     assert first["retrieved_contexts"][0] == "context DOC_A page 58"
 
     # the pass record: judge model from its OWN block, exact hosted-call counts
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_judged"] == 3 and record["rows_already_judged"] == 0
     assert record["stop"] == {"reason": "completed", "detail": ""}
     assert record["judge_model"] == "fake-judge"
@@ -759,7 +759,7 @@ def test_run_judge_resumes_skipping_already_judged_rows(tmp_path):
     fresh = FakeJudge()
     outcome = run_full(tmp_path, judge=fresh)  # rerun: replay-verified, all skipped
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_already_judged"] == 3
     assert record["rows_judged"] == 0
     assert record["stop"]["reason"] == "completed"
@@ -789,7 +789,7 @@ def test_run_judge_drift_row_scores_the_answer_metrics_and_never_faithfulness(tm
     scored = {entry["user_input"]: entry for entry in judge.scored}
     assert scored["Q fid_002?"]["retrieved_contexts"] is None  # no context reached the judge
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_judged"] == 3 and record["rows_drift"] == 1  # judged WITH faith gated
 
     summary = json.loads(
@@ -811,10 +811,9 @@ def test_run_judge_drift_row_scores_the_answer_metrics_and_never_faithfulness(tm
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(ANSWERS),
         retriever=retriever,
-        ragas=True,
         judge_factory=lambda config: fresh,
     )
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_already_judged"] == 3
     assert record["rows_judged"] == 0
     assert fresh.calls == 0  # the replay would only drift again: never re-judged
@@ -853,7 +852,7 @@ def test_run_judge_insufficiency_row_is_recorded_n_a_never_scored(tmp_path):
     judge = FakeJudge()
     outcome = run_full(tmp_path, judge=judge, answers=answers)
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["stop"]["reason"] == "completed"  # the pass kept going
     assert record["rows_insufficient"] == 1
     assert record["rows_judged"] == 2  # the refusal never reached the judge
@@ -873,10 +872,9 @@ def test_run_judge_insufficiency_row_is_recorded_n_a_never_scored(tmp_path):
         eval_set_path=tmp_path / "eval_set.json",
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(answers),
-        ragas=True,
         judge_factory=lambda config: fresh,
     )
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_already_judged"] == 3 and record["rows_judged"] == 0
     assert fresh.calls == 0
 
@@ -889,7 +887,7 @@ def test_run_judge_empty_text_row_is_recorded_n_a(tmp_path):
     judge = FakeJudge()
     outcome = run_full(tmp_path, judge=judge, answers=answers)
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["rows_text_missing"] == 1 and record["rows_judged"] == 2
     assert len(judge.scored) == 2
     blank = [row for row in judge_sidecar(tmp_path) if row["financebench_id"] == "fid_002"][0]
@@ -898,15 +896,18 @@ def test_run_judge_empty_text_row_is_recorded_n_a(tmp_path):
     assert blank["answer_recall"] == "n-a"
 
 
-def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
+def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path, capsys):
     inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
     judge = FakeJudge(error=_wrapped(inner), error_on_row=2)
     outcome = run_full(tmp_path, judge=judge)
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["stop"]["reason"] == "daily-quota-429"
     assert record["rows_judged"] == 1  # fid_001 judged before the raise
     assert record["remaining_fids"] == ["fid_002", "fid_003"]  # resume state recorded
+    console = capsys.readouterr().out
+    assert "STOP: judge daily quota reached" in console  # the resume note is printed
+    assert "fid_002" in console  # ...with the unfinalized rows spelled out
     rows = judge_sidecar(tmp_path)
     assert [r["financebench_id"] for r in rows] == ["fid_001"]  # completed rows kept
     manifest = json.loads(
@@ -915,6 +916,12 @@ def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
         )
     )
     assert manifest["runs"][0]["stop"]["reason"] == "daily-quota-429"
+    # the pass record (ticket 02): exact judge calls/retries, the remaining ids,
+    # and the sidecar path live on the judged manifest
+    last = manifest["runs"][-1]
+    assert last["judge_calls"] == 2 and last["judge_retries"] == 0  # 1 judged + the 429 attempt
+    assert last["remaining_fids"] == ["fid_002", "fid_003"]
+    assert last["csv"] == str(tmp_path / "results" / "eval" / "testcfg_dense_judge.csv")
 
 
 def test_run_judge_daily_quota_resume_completes_the_rest(tmp_path):
@@ -922,7 +929,7 @@ def test_run_judge_daily_quota_resume_completes_the_rest(tmp_path):
     run_full(tmp_path, judge=FakeJudge(error=_wrapped(inner), error_on_row=2))
     outcome = run_full(tmp_path, judge=FakeJudge())  # the resume pass
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["stop"]["reason"] == "completed"
     assert record["rows_already_judged"] == 1  # fid_001 skipped from the earlier pass
     assert record["rows_judged"] == 2
@@ -936,7 +943,7 @@ def test_run_judge_transport_error_after_budget_stops_loudly(tmp_path):
         error_on_row=1,
     )
     outcome = run_full(tmp_path, judge=judge)
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["stop"]["reason"] == "transport-error"  # NOT the clean daily-quota path
     assert record["remaining_fids"] == ["fid_001", "fid_002", "fid_003"]
 
@@ -967,7 +974,7 @@ def test_run_judge_records_a_judge_error_row_and_continues(tmp_path):
     judge = PoisonOnceJudge()
     outcome = run_full(tmp_path, judge=judge)
 
-    record = outcome["runs"][0]["ragas"]
+    record = outcome["runs"][0]["judge"]
     assert record["stop"]["reason"] == "completed"  # the pass kept going
     assert record["rows_judge_error"] == 1 and record["judge_error_ids"] == ["fid_001"]
     assert record["judge_error_detail"]  # the clipped poisoned-thread detail is kept
@@ -995,10 +1002,212 @@ def test_run_judge_record_never_carries_key_material(tmp_path):
     assert "test-key" not in text  # the block's literal api_key never leaves the client
 
 
+# --- ticket 02: the runner integrates the judged pass (default both) -------------
+
+
+class ModeAnswer(ScriptedAnswer):
+    """Scripted answers dispatched by the MODE kwarg, one event per call."""
+
+    def __init__(self, by_mode, events):
+        super().__init__({})
+        self.by_mode = by_mode
+        self.events = events
+
+    def __call__(self, question, config, **kwargs):
+        self.calls += 1
+        mode = kwargs["mode"]
+        self.events.append(f"answer|{mode}|{question}")
+        return self.by_mode[mode][question]
+
+
+class EventJudge(FakeJudge):
+    """FakeJudge recording one event per scored row, labeled per judged pass."""
+
+    def __init__(self, label, events):
+        super().__init__()
+        self.label = label
+        self.events = events
+
+    async def score(self, *, user_input, response, reference, retrieved_contexts=None):
+        self.events.append(f"judge|{self.label}|{user_input}")
+        return await super().score(
+            user_input=user_input,
+            response=response,
+            reference=reference,
+            retrieved_contexts=retrieved_contexts,
+        )
+
+
+def answers_for_mode(mode):
+    """The canned ANSWERS rebuilt as Answers OF the named retrieval mode."""
+    return {
+        qtext: canned_answer(qtext, sources=list(a.sources), text=a.answer, mode=mode)
+        for qtext, a in ANSWERS.items()
+    }
+
+
+def judged_pass_journal(events):
+    """A judge_factory journaling each judged pass: a fresh EventJudge per call
+    (one per mode), the first created engine is the first judged pass."""
+    made = []
+
+    def factory(config):
+        engine = EventJudge(f"pass{len(made)}", events)
+        made.append(engine)
+        return engine
+
+    return factory, made
+
+
+def test_run_eval_mode_both_answers_both_then_judges_dense_pass_then_hybrid(tmp_path):
+    """--mode both --judge both (the default): two answer passes (dense, then
+    hybrid), then two judged passes in the same order — and each judged pass
+    judges ONLY its mode's ledger rows into its own sidecar + judged manifest."""
+    events = []
+    factory, made = judged_pass_journal(events)
+    results = tmp_path / "results" / "eval"
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense", "hybrid"),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=results,
+        answer=ModeAnswer(
+            {"dense": answers_for_mode("dense"), "hybrid": answers_for_mode("hybrid")},
+            events,
+        ),
+        retriever=base_retriever(),
+        judge_factory=factory,
+    )
+
+    # the answering order: dense's three rows first, then hybrid's three
+    dense_answers = [e.split("|", 2)[2] for e in events if e.startswith("answer|dense|")]
+    hybrid_answers = [e.split("|", 2)[2] for e in events if e.startswith("answer|hybrid|")]
+    assert dense_answers == ["Q fid_001?", "Q fid_002?", "Q fid_003?"]
+    assert hybrid_answers == ["Q fid_001?", "Q fid_002?", "Q fid_003?"]
+    answered = [e for e in events if e.startswith("answer|")]
+    judged = [e for e in events if e.startswith("judge|")]
+    assert events.index(judged[0]) > events.index(answered[-1])  # all answers before judging
+    # the judged order: dense's pass first (pass0), then hybrid's (pass1), ledger order within
+    assert [e.split("|")[1] for e in judged] == ["pass0"] * 3 + ["pass1"] * 3
+    assert [e.split("|", 2)[2] for e in judged] == [
+        "Q fid_001?",
+        "Q fid_002?",
+        "Q fid_003?",
+    ] * 2
+    assert len(made) == 2  # one judge engine per judged pass
+
+    # per-mode sidecars: mode-scoped rows of the exact judged contract
+    for mode in ("dense", "hybrid"):
+        rows = list(
+            csv.DictReader((results / f"testcfg_{mode}_judge.csv").open(encoding="utf-8"))
+        )
+        assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+        assert all(r["mode"] == mode and r["config"] == "testcfg" for r in rows)
+        assert all(r["context_replay"] == "exact" for r in rows)
+
+    # the outcome carries both judged records with the exact per-pass counts
+    assert [run["mode"] for run in outcome["runs"]] == ["dense", "hybrid"]
+    dense_record = outcome["runs"][0]["judge"]
+    hybrid_record = outcome["runs"][1]["judge"]
+    assert dense_record["mode"] == "dense" and hybrid_record["mode"] == "hybrid"
+    assert dense_record["judge_calls"] == 3 and hybrid_record["judge_calls"] == 3
+    assert dense_record["stop"] == {"reason": "completed", "detail": ""}
+
+    # judged manifests per mode: each pass recorded with its counts + sidecar path
+    for mode in ("dense", "hybrid"):
+        manifest = json.loads(
+            (results / f"testcfg_{mode}_judge_manifest.json").read_text(encoding="utf-8")
+        )
+        last = manifest["runs"][-1]
+        assert last["judge_calls"] == 3 and last["judge_retries"] == 0
+        assert last["remaining_fids"] == []
+        assert last["csv"] == str(results / f"testcfg_{mode}_judge.csv")
+
+    # each mode's summary was rewritten fresh with its judged block beside the base one
+    summary = json.loads((results / "testcfg_hybrid_summary.json").read_text(encoding="utf-8"))
+    assert summary["mode"] == "hybrid"  # the base block intact
+    assert summary["judge"]["rows"] == 3
+    assert summary["judge"]["overall"]["answer_recall"]["ranked"] == 3
+
+
+def test_run_eval_judge_dense_narrows_judging_to_only_the_dense_rows(tmp_path):
+    """--judge dense among a --mode both round: hybrid is ANSWERED but never
+    judged — no hybrid sidecar or judged manifest, no judged record on its
+    outcome, its summary stays deterministic-only — while dense judges fully."""
+    events = []
+    factory, made = judged_pass_journal(events)
+    results = tmp_path / "results" / "eval"
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense", "hybrid"),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=results,
+        answer=ModeAnswer(
+            {"dense": answers_for_mode("dense"), "hybrid": answers_for_mode("hybrid")},
+            events,
+        ),
+        retriever=base_retriever(),
+        judge="dense",
+        judge_factory=factory,
+    )
+
+    judged = [e for e in events if e.startswith("judge|")]
+    assert [e.split("|", 2)[2] for e in judged] == [
+        "Q fid_001?",
+        "Q fid_002?",
+        "Q fid_003?",
+    ]  # the dense rows, judged once
+    rows = list(
+        csv.DictReader((results / "testcfg_dense_judge.csv").open(encoding="utf-8"))
+    )
+    assert len(rows) == 3 and all(r["mode"] == "dense" for r in rows)
+    assert not (results / "testcfg_hybrid_judge.csv").exists()
+    assert not (results / "testcfg_hybrid_judge_manifest.json").exists()
+    assert "judge" not in outcome["runs"][1]  # hybrid answered, never judged
+    hybrid_summary = json.loads(
+        (results / "testcfg_hybrid_summary.json").read_text(encoding="utf-8")
+    )
+    assert "judge" not in hybrid_summary
+    assert len(made) == 1  # one judge engine built for the whole narrow round
+
+
+def test_run_eval_judge_none_answers_both_modes_and_spends_zero_judge_calls(tmp_path):
+    """--judge none: a deterministic-only round — both modes answered, ZERO judge
+    calls, no judge sidecars, no judged manifests, no judged records or blocks."""
+    events = []
+    factory, made = judged_pass_journal(events)
+    results = tmp_path / "results" / "eval"
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense", "hybrid"),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=results,
+        answer=ModeAnswer(
+            {"dense": answers_for_mode("dense"), "hybrid": answers_for_mode("hybrid")},
+            events,
+        ),
+        retriever=base_retriever(),
+        judge="none",
+        judge_factory=factory,
+    )
+
+    assert not [e for e in events if e.startswith("judge|")]
+    assert made == []  # the factory was never even consulted
+    for mode in ("dense", "hybrid"):
+        assert (results / f"testcfg_{mode}.csv").is_file()  # both modes answered
+        assert not (results / f"testcfg_{mode}_judge.csv").exists()
+        assert not (results / f"testcfg_{mode}_judge_manifest.json").exists()
+        summary = json.loads(
+            (results / f"testcfg_{mode}_summary.json").read_text(encoding="utf-8")
+        )
+        assert "judge" not in summary  # the round reports deterministic-only
+    assert all("judge" not in run for run in outcome["runs"])
+
+
 # --- the CLI --------------------------------------------------------------------
 
 
-def test_eval_run_help_advertises_the_ragas_flag():
+def test_eval_run_help_advertises_the_judge_flag():
     import subprocess
     import sys
 
@@ -1010,34 +1219,40 @@ def test_eval_run_help_advertises_the_ragas_flag():
         check=False,
     )
     assert result.returncode == 0
-    assert "--ragas" in result.stdout
+    assert "--judge" in result.stdout  # the judged rail's opt-out / narrowing flag
     assert "judge_llm" in result.stdout  # the help names the judge's OWN block
 
 
-def test_eval_parser_ragas_defaults_off_and_parses_on():
+def test_eval_parser_judge_defaults_both_and_parses_the_four_choices():
+    """--judge none|dense|hybrid|both (default both) replaced --ragas; using the
+    retired flag is an argparse error."""
     from apps.eval.__main__ import build_parser
 
     parser = build_parser()
-    assert parser.parse_args(["run"]).ragas is False
-    assert parser.parse_args(["run", "--ragas"]).ragas is True
+    assert parser.parse_args(["run"]).judge == "both"  # the judged rail is ON by default
+    for choice in ("none", "dense", "hybrid", "both"):
+        assert parser.parse_args(["run", "--judge", choice]).judge == choice
+    with pytest.raises(SystemExit):  # --ragas left the CLI surface (ticket 02)
+        parser.parse_args(["run", "--ragas"])
 
 
-def test_eval_run_exit_code_maps_the_ragas_stop_reasons(tmp_path, monkeypatch):
+def test_eval_run_exit_code_maps_the_judged_stop_reasons(tmp_path, monkeypatch):
     from apps.eval import __main__ as eval_cli
 
     outcome = {
         "runs": [
-            {"stop": {"reason": "completed"}, "ragas": {"stop": {"reason": "daily-quota-429"}}}
-        ]
+            {"stop": {"reason": "completed"}, "judge": {"stop": {"reason": "daily-quota-429"}}}
+        ],
     }
     monkeypatch.setattr(eval_cli.eval_module, "run_eval", lambda config, **kwargs: outcome)
-    args = eval_cli.build_parser().parse_args(["run", "--ragas", "--results-dir", str(tmp_path)])
-    assert eval_cli.run_run(args) == 0  # a daily quota is a normal stop, rows + resume kept
+    args = eval_cli.build_parser().parse_args(
+        ["run", "--judge", "both", "--results-dir", str(tmp_path)]
+    )
+    assert eval_cli.run_run(args) == 0  # a judged daily quota IS a normal stop (rows kept)
 
-    outcome["runs"][0]["ragas"]["stop"]["reason"] = "transport-error"
-    assert eval_cli.run_run(args) == 1  # a transport failure stays loud
-    outcome["runs"][0]["ragas"]["stop"]["reason"] = "judge-error"
+    outcome["runs"][0]["judge"]["stop"]["reason"] = "transport-error"
+    assert eval_cli.run_run(args) == 1  # a judged transport failure stays loud
+    outcome["runs"][0]["judge"]["stop"]["reason"] = "judge-error"
     assert eval_cli.run_run(args) == 1
-
-    outcome["runs"][0]["ragas"] = None
-    assert eval_cli.run_run(args) == 0  # a completed base run (no ragas pass) stays 0
+    outcome["runs"][0].pop("judge")
+    assert eval_cli.run_run(args) == 0  # a completed base run (no judged pass) stays 0

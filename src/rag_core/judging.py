@@ -904,7 +904,7 @@ def run_judge(
                 print(
                     f"STOP ({reason}) after {record['rows_judged']} judged rows: {detail} — "
                     f"{len(record['remaining_fids'])} rows remain; rerun the same "
-                    "--ragas command to resume."
+                    "command to resume (irrelevant rows are skipped, judged ones kept)."
                 )
                 return
 
@@ -930,7 +930,7 @@ def run_judge(
     if record["stop"]["reason"] == "daily-quota-429":
         print(
             "STOP: judge daily quota reached — judged rows so far are kept "
-            "(append-only); rerun the same --ragas command to resume."
+            "(append-only); rerun the same command to resume."
         )
 
     manifest_path = judge_manifest_path(results_dir, config_name, mode)
