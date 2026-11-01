@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Judge sidecar CSV per (config, mode) renamed from the ragas sidecar, columns exactly `financebench_id, mode, config, question, type, faithfulness, answer_precision, answer_recall, context_replay`; judging resumes by `(financebench_id, mode)` (already-judged rows skipped, rerun completes the rest, never rewritten).
 - [x] `answer_precision` / `answer_recall` judged from the ledger row's stored answer and gold answer text directly: a `drift` replay row still gets both scored; only its `faithfulness` reads n-a.
