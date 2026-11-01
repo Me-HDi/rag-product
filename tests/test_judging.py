@@ -1,8 +1,8 @@
-"""Ticket 08: the ragas judging layer — bridge, engine, artifacts, pass runner.
+"""Ticket 01: the judged suite retooled — bridge, engine, artifacts, pass runner.
 
 All offline: the openai SDK exceptions a judge call can raise are CONSTRUCTED
 locally and fed through the bridge (never sent), ragas/instructor are imported
-for real (offline-safe imports), and the pass seam is `rag_core.judging.run_ragas`
+for real (offline-safe imports), and the pass seam is `rag_core.judging.run_judge`
 via `rag_core.eval.run_eval(ragas=True)` with a canned-answer base pass, a replay
 retriever fake, and an injected judge engine — the same seams `eval run --ragas`
 wires for the live path.
@@ -21,18 +21,20 @@ from instructor.v2.core.errors import InstructorRetryException
 from openai import AsyncOpenAI
 
 from rag_core import eval as eval_module
-from rag_core import judging
+from rag_core import judging, prompts
 from rag_core.config import Config
 from rag_core.embeddings import TransportError
 from rag_core.interfaces import Chunk
 from tests.test_eval import (
     ANSWERS,
     ScriptedAnswer,
+    canned_answer,
     make_config,
+    source,
     tmp_eval_set,
 )
 
-VERDICTS = {"faithfulness": 0.8, "context_recall": 0.4, "context_precision": 1.0}
+VERDICTS = {"faithfulness": 0.8, "answer_precision": 0.4, "answer_recall": 1.0}
 
 JUDGE_BLOCK = {
     "base_url": "https://openrouter.ai/api",
@@ -52,7 +54,11 @@ def judge_config() -> Config:
 
 
 class FakeJudge:
-    """Fake judge engine: canned verdicts per row, an exact stop raise when scripted."""
+    """Fake judge engine: canned verdicts per row, an exact stop raise when scripted.
+
+    Mirrors the real engine's replay gate: without `retrieved_contexts` (None)
+    faithfulness comes back NaN and only the answer metrics carry verdicts.
+    """
 
     def __init__(self, verdicts=None, error=None, error_on_row=None):
         self.model = "fake-judge"
@@ -63,20 +69,23 @@ class FakeJudge:
         self.retries = 0
         self.scored: list[dict[str, Any]] = []
 
-    async def score(self, *, user_input, response, retrieved_contexts, reference):
+    async def score(self, *, user_input, response, reference, retrieved_contexts=None):
         self.calls += 1
         self.scored.append(
             {
                 "user_input": user_input,
                 "response": response,
-                "retrieved_contexts": list(retrieved_contexts),
                 "reference": reference,
+                "retrieved_contexts": retrieved_contexts,
             }
         )
         if self.error is not None and self.error_on_row is not None:
             if self.calls >= self.error_on_row:
                 raise self.error
-        return dict(self.verdicts)
+        verdicts = dict(self.verdicts)
+        if retrieved_contexts is None:
+            verdicts["faithfulness"] = float("nan")  # the engine's gate, mirrored
+        return verdicts
 
 
 def chunks(pairs, *, text=None):
@@ -107,7 +116,7 @@ class ReplayRetriever:
 
 
 def base_retriever() -> ReplayRetriever:
-    """Chunks Matching the canned Answers' sources rank-for-rank (replays EXACT)."""
+    """Chunks matching the canned Answers' sources rank-for-rank (replays EXACT)."""
     by_question = {}
     for qtext, answer in ANSWERS.items():
         pairs = [(str(item["doc_name"]), int(item["page"])) for item in answer.sources]
@@ -131,6 +140,20 @@ def httpx_response(status: int, body: Any = None) -> httpx.Response:
     if body is None:
         return httpx.Response(status, request=request)
     return httpx.Response(status, request=request, json=body)
+
+
+def _wrapped(inner: Exception) -> Exception:
+    outer = InstructorRetryException(
+        "failed after 4 attempts", n_attempts=4, total_usage=None
+    )
+    outer.__cause__ = inner  # the wrap instructor's handler performs at re-raise
+    return outer
+
+
+def _run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
 
 
 # --- the bridge: openai-SDK exception → shared TransportError -------------------
@@ -309,12 +332,6 @@ def test_bridge_empty_content_never_flags_an_uninspectable_message():
     assert judging._response_is_empty(SimpleNamespace(choices=None)) is False
 
 
-def _run(coro):
-    import asyncio
-
-    return asyncio.run(coro)
-
-
 # --- the judge client: a real AsyncOpenAI whose chat route is bridged -----------
 
 
@@ -341,14 +358,6 @@ def test_judge_client_counts_land_on_the_round_trip():
 
 
 # --- the stop verdicts ----------------------------------------------------------
-
-
-def _wrapped(inner: Exception) -> Exception:
-    outer = InstructorRetryException(
-        "failed after 4 attempts", n_attempts=4, total_usage=None
-    )
-    outer.__cause__ = inner  # the wrap instructor's handler performs at re-raise
-    return outer
 
 
 def test_stop_reason_unwraps_the_instructor_wrapper_to_the_daily_quota():
@@ -404,29 +413,7 @@ def test_stop_reason_keeps_a_vanilla_client_error_loud():
     assert reason == "transport-error"  # only the judge-poisoning shape reroutes
 
 
-# --- the row mapping and replay classes -----------------------------------------
-
-
-def test_row_sample_maps_the_ledger_row_to_a_single_turn_sample():
-    sample = judging.row_sample(
-        {
-            "question": "Q 1?",
-            "answer": "the answer [1]",
-            "gold_answer": "the gold answer",
-        },
-        ["context one", "context two"],
-    )
-    assert sample.user_input == "Q 1?"
-    assert sample.response == "the answer [1]"
-    assert sample.retrieved_contexts == ["context one", "context two"]
-    assert sample.reference == "the gold answer"  # reference-based judging
-
-
-def test_ragas_dataset_bundles_samples_into_the_evaluation_dataset():
-    one = judging.row_sample({"question": "a", "answer": "b", "gold_answer": "c"}, ["x"])
-    two = judging.row_sample({"question": "d", "answer": "e", "gold_answer": "f"}, ["y"])
-    dataset = judging.ragas_dataset([one, two])
-    assert dataset.samples == [one, two]
+# --- the replay classes ---------------------------------------------------------
 
 
 def test_stored_pairs_parse_the_fingerprint_column_in_rank_order():
@@ -443,17 +430,34 @@ def test_replay_class_exact_set_and_drift():
     assert judging.replay_class(chunks([("DOC_A", 58), ("DOC_A", 91)]), row) == "drift"
 
 
-# --- artifacts: the sidecar CSV and the summary block ---------------------------
+# --- the judge sidecar contract -------------------------------------------------
 
 
-def test_append_ragas_row_writes_the_header_once_and_validates_the_columns(tmp_path):
-    path = tmp_path / "testcfg_dense_ragas.csv"
-    judging.append_ragas_row(path, {**empty_row("fid_001"), "faithfulness": "0.8000"})
-    judging.append_ragas_row(path, empty_row("fid_002"))
-    rows = list(csv.DictReader(path.open(encoding="utf-8")))
-    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002"]  # header NOT repeated
-    with pytest.raises(ValueError):
-        judging.append_ragas_row(path, {**empty_row("fid_003"), "extra": "no"})
+def test_judge_sidecar_columns_are_the_exact_contract():
+    assert judging.JUDGE_COLUMNS == (
+        "financebench_id",
+        "mode",
+        "config",
+        "question",
+        "type",
+        "faithfulness",
+        "answer_precision",
+        "answer_recall",
+        "context_replay",
+    )
+    assert judging.JUDGE_METRICS == ("faithfulness", "answer_precision", "answer_recall")
+
+
+def test_judge_artifact_paths_are_renamed_from_the_ragas_era():
+    results_dir = Path("results") / "eval"
+    assert (
+        judging.judge_csv_path(results_dir, "cfg", "dense")
+        == results_dir / "cfg_dense_judge.csv"
+    )
+    assert (
+        judging.judge_manifest_path(results_dir, "cfg", "dense")
+        == results_dir / "cfg_dense_judge_manifest.json"
+    )
 
 
 def empty_row(fid: str) -> dict[str, str]:
@@ -464,16 +468,27 @@ def empty_row(fid: str) -> dict[str, str]:
         "question": "q",
         "type": "t",
         "faithfulness": judging.NA,
-        "context_recall": judging.NA,
-        "context_precision": judging.NA,
+        "answer_precision": judging.NA,
+        "answer_recall": judging.NA,
         "context_replay": "exact",
     }
 
 
+def test_append_judge_row_writes_the_header_once_and_validates_the_columns(tmp_path):
+    path = tmp_path / "testcfg_dense_judge.csv"
+    judging.append_judge_row(path, {**empty_row("fid_001"), "faithfulness": "0.8000"})
+    judging.append_judge_row(path, empty_row("fid_002"))
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002"]  # header NOT repeated
+    assert list(rows[0]) == list(judging.JUDGE_COLUMNS)  # the exact contract, ordered
+    with pytest.raises(ValueError):
+        judging.append_judge_row(path, {**empty_row("fid_003"), "extra": "no"})
+
+
 def test_judged_keys_collect_the_resume_set(tmp_path):
-    path = tmp_path / "testcfg_dense_ragas.csv"
-    judging.append_ragas_row(path, empty_row("fid_001"))
-    judging.append_ragas_row(path, empty_row("fid_002"))
+    path = tmp_path / "testcfg_dense_judge.csv"
+    judging.append_judge_row(path, empty_row("fid_001"))
+    judging.append_judge_row(path, empty_row("fid_002"))
     assert judging.judged_keys(path) == {("fid_001", "dense"), ("fid_002", "dense")}
     assert judging.judged_keys(tmp_path / "missing.csv") == set()
 
@@ -486,66 +501,71 @@ def test_format_metric_trims_to_4dp_or_reports_na():
     assert judging._format_metric("not a number") == judging.NA
 
 
-def test_ragas_means_precision_counts_exact_rows_only():
+# --- the judged summary block ---------------------------------------------------
+
+
+def test_judge_means_cover_every_finite_verdict_including_drift_rows():
+    """All three judged metrics are rank-free: every finite 0..1 verdict counts.
+    A drift row's answer precision/recall are real judged values (judged from
+    the stored texts); its faithfulness cell is n-a and counted out."""
     rows = [
-        {**empty_row("a"), "faithfulness": "0.8000", "context_recall": "0.4000",
-         "context_precision": "1.0000", "context_replay": "exact"},
-        {**empty_row("b"), "faithfulness": "0.2000", "context_recall": "0.2000",
-         "context_precision": "0.5000", "context_replay": "set"},
-        {**empty_row("c"), "faithfulness": judging.NA, "context_recall": judging.NA,
-         "context_precision": judging.NA, "context_replay": "drift"},
+        {**empty_row("a"), "type": "domain-relevant", "faithfulness": "0.8000",
+         "answer_precision": "0.4000", "answer_recall": "1.0000", "context_replay": "exact"},
+        {**empty_row("b"), "type": "metrics-generated", "faithfulness": "0.2000",
+         "answer_precision": "0.0000", "answer_recall": "0.5000", "context_replay": "set"},
+        {**empty_row("c"), "type": "novel-generated", "faithfulness": judging.NA,
+         "answer_precision": "0.2500", "answer_recall": "0.5000", "context_replay": "drift"},
     ]
-    means = judging._ragas_means(rows)
-    faith = means["faithfulness"]
-    recall = means["context_recall"]
-    precision = means["context_precision"]
-    assert faith["mean"] == pytest.approx((0.8 + 0.2) / 2)  # rank-blind metrics count set rows
-    assert faith["ranked"] == 2 and faith["na"] == 1
-    assert recall["mean"] == pytest.approx((0.4 + 0.2) / 2)
-    assert precision["mean"] == pytest.approx(1.0)  # ONLY the exact row's verdict counts
-    assert precision["ranked"] == 1 and precision["na"] == 2
+    means = judging._judge_means(rows)
+    assert means["answer_precision"]["mean"] == pytest.approx((0.4 + 0.0 + 0.25) / 3)
+    assert means["answer_precision"]["ranked"] == 3 and means["answer_precision"]["na"] == 0
+    assert means["answer_recall"]["mean"] == pytest.approx((1.0 + 0.5 + 0.5) / 3)
+    assert means["faithfulness"]["mean"] == pytest.approx((0.8 + 0.2) / 2)  # exact + set count
+    assert means["faithfulness"]["ranked"] == 2 and means["faithfulness"]["na"] == 1
     assert means["context_replay"] == {"exact": 1, "set": 1, "drift": 1}
 
 
-def test_summarize_ragas_groups_by_question_type_with_an_overall_block():
+def test_summarize_judge_groups_by_question_type_with_an_overall_block():
     rows = [
         {**empty_row("a"), "type": "domain-relevant",
-         "faithfulness": "0.8000", "context_recall": "0.4000",
-         "context_precision": "1.0000", "context_replay": "exact"},
+         "faithfulness": "0.8000", "answer_precision": "0.4000",
+         "answer_recall": "1.0000", "context_replay": "exact"},
         {**empty_row("b"), "type": "novel-generated",
-         "faithfulness": "0.2000", "context_recall": "0.2000",
-         "context_precision": judging.NA, "context_replay": "drift"},
+         "faithfulness": judging.NA, "answer_precision": "0.2500",
+         "answer_recall": "0.5000", "context_replay": "drift"},
     ]
-    summary = judging.summarize_ragas(rows)
+    summary = judging.summarize_judge(rows)
     assert summary["rows"] == 2
     assert set(summary["by_question_type"]) == {"domain-relevant", "novel-generated"}
     by_type = summary["by_question_type"]
     assert by_type["domain-relevant"]["faithfulness"]["mean"] == pytest.approx(0.8)
-    assert summary["overall"]["context_precision"]["ranked"] == 1
-    assert summary["overall"]["context_precision"]["na"] == 1
+    assert summary["overall"]["answer_recall"]["ranked"] == 2  # the drift row counts here
+    assert summary["overall"]["faithfulness"]["ranked"] == 1
+    assert summary["overall"]["faithfulness"]["na"] == 1
 
 
-def test_merge_with_summary_keeps_the_base_block_untouched():
+def test_merge_with_summary_keeps_the_base_block_untouched_and_drops_the_ragas_key():
     merged = judging.merge_with_summary({"overall": {"questions": 3}}, {"rows": 3})
-    assert merged["ragas"] == {"rows": 3}
-    assert merged["overall"] == {"questions": 3}
+    assert merged["judge"] == {"rows": 3}  # the judged block under the judge name
+    assert merged["overall"] == {"questions": 3}  # the base block untouched
+    assert "ragas" not in merged  # the --ragas-era key is gone
 
 
-def test_format_ragas_summary_renders_console_lines():
-    summary = judging.summarize_ragas(
+def test_format_judge_summary_renders_console_lines():
+    summary = judging.summarize_judge(
         [
             {**empty_row("a"), "type": "domain-relevant",
-             "faithfulness": "0.8000", "context_recall": "0.4000",
-             "context_precision": "1.0000", "context_replay": "exact"}
+             "faithfulness": "0.8000", "answer_precision": "0.4000",
+             "answer_recall": "1.0000", "context_replay": "exact"}
         ]
     )
-    text = judging.format_ragas_summary(summary)
-    assert "== ragas — rows judged so far: 1 ==" in text
+    text = judging.format_judge_summary(summary)
+    assert "== judge — rows judged so far: 1 ==" in text
     assert "domain-relevant" in text and "overall" in text
-    assert "80.0%" in text and "100.0%" in text
+    assert "80.0%" in text and "40.0%" in text and "100.0%" in text
 
 
-# --- equivalence: judge_from_config builds the modern collections engine ---------
+# --- the judged engine construction ---------------------------------------------
 
 
 def test_judge_from_config_binds_its_own_block_with_a_pinned_temperature():
@@ -558,11 +578,44 @@ def test_judge_from_config_binds_its_own_block_with_a_pinned_temperature():
     assert engine.llm.model_args["max_tokens"] == 4096  # ragas's 1024 default truncates JSON
     assert engine.client.retries == 2  # the block's own retry budget (ADR-0002)
     assert engine.client.timeout == 5.0  # the block's own per-request timeout
-    from ragas.metrics.collections import ContextPrecision, ContextRecall, Faithfulness
+
+
+def test_judge_metrics_are_faithfulness_plus_two_factual_correctness_modes():
+    engine = judging.judge_from_config(judge_config())
+    from ragas.metrics.collections import FactualCorrectness, Faithfulness
 
     assert type(engine.metrics["faithfulness"]) is Faithfulness
-    assert type(engine.metrics["context_recall"]) is ContextRecall
-    assert type(engine.metrics["context_precision"]) is ContextPrecision
+    assert type(engine.metrics["answer_precision"]) is FactualCorrectness
+    assert type(engine.metrics["answer_recall"]) is FactualCorrectness
+    assert engine.metrics["answer_precision"].mode == "precision"
+    assert engine.metrics["answer_recall"].mode == "recall"
+
+
+def test_factual_correctness_rides_the_library_granularity_when_the_block_is_silent():
+    """No atomicity/coverage keys on the block: the knobs stay unpassed (never
+    default-raised) and the instances keep the library's own defaults."""
+    assert judging._factual_kwargs(dict(JUDGE_BLOCK)) == {}
+    assert judging._factual_kwargs({**JUDGE_BLOCK, "retries": 9}) == {}  # only the knobs plumb
+    engine = judging.judge_from_config(judge_config())
+    for name in ("answer_precision", "answer_recall"):
+        assert engine.metrics[name].atomicity == "low"  # the library default
+        assert engine.metrics[name].coverage == "low"
+
+
+def test_factual_correctness_carries_the_judge_block_knobs_when_set():
+    block = {**JUDGE_BLOCK, "atomicity": "high", "coverage": "high"}
+    engine = judging.judge_from_config(make_config(eval={"judge_llm": block}))
+    for name in ("answer_precision", "answer_recall"):
+        assert engine.metrics[name].atomicity == "high"
+        assert engine.metrics[name].coverage == "high"
+
+
+def test_factual_knobs_reject_values_outside_the_library_vocabulary():
+    with pytest.raises(ValueError) as raised:
+        judging.judge_from_config(
+            make_config(eval={"judge_llm": {**JUDGE_BLOCK, "atomicity": "nonsense"}})
+        )
+    assert "atomicity" in str(raised.value)
 
 
 def test_judge_from_config_uses_the_blocks_own_generation_cap():
@@ -588,6 +641,28 @@ def test_judge_from_config_rejects_a_missing_or_keyless_block():
     assert "resolves no API key" in str(missing_key.value)
 
 
+def test_judged_import_sets_telemetry_off_before_any_ragas_import():
+    """Cold-interpreter check: the offline-silence env flag is set during the
+    module's import, BEFORE ragas' first use reads it — judged calls stay dark."""
+    import subprocess
+    import sys
+
+    cold = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os; os.environ.pop('RAGAS_DO_NOT_TRACK', None);"
+            "import rag_core.judging; print(os.environ['RAGAS_DO_NOT_TRACK'])",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert cold.returncode == 0
+    assert cold.stdout.strip() == "true"
+
+
 def test_judge_from_config_serving_llm_stays_uncoupled():
     engine = judging.judge_from_config(judge_config())
     assert engine.model.startswith("minimax/")  # NOT make_config's serving model
@@ -597,66 +672,78 @@ def test_judge_from_config_serving_llm_stays_uncoupled():
 # --- the pass runner through the run_eval seam -----------------------------------
 
 
-def run_full(tmp_path, *, judge, retriever=None):
-    """run_eval with a canned base pass AND the ragas judging appended."""
+def run_full(tmp_path, *, judge, retriever=None, answers=None):
+    """run_eval with a canned base pass AND the judged pass appended."""
     return eval_module.run_eval(
         judge_config(),
         modes=("dense",),
         eval_set_path=tmp_eval_set(tmp_path),
         results_dir=tmp_path / "results" / "eval",
-        answer=ScriptedAnswer(ANSWERS),
+        answer=ScriptedAnswer(answers if answers is not None else ANSWERS),
         retriever=retriever if retriever is not None else base_retriever(),
         ragas=True,
         judge_factory=lambda config: judge,
     )
 
 
-def test_run_ragas_judges_completed_rows_into_the_sidecar(tmp_path):
+def judge_sidecar(tmp_path) -> list[dict[str, str]]:
+    path = tmp_path / "results" / "eval" / "testcfg_dense_judge.csv"
+    return list(csv.DictReader(path.open(encoding="utf-8")))
+
+
+def test_run_judge_judges_completed_rows_into_the_judge_sidecar(tmp_path):
     judge = FakeJudge()
     outcome = run_full(tmp_path, judge=judge)
 
     results = tmp_path / "results" / "eval"
-    ragas_rows = list(csv.DictReader((results / "testcfg_dense_ragas.csv").open(encoding="utf-8")))
-    assert [r["financebench_id"] for r in ragas_rows] == ["fid_001", "fid_002", "fid_003"]
-    assert all(r["mode"] == "dense" and r["config"] == "testcfg" for r in ragas_rows)
-    assert all(r["context_replay"] == "exact" for r in ragas_rows)  # fingerprint replay
-    assert ragas_rows[0]["faithfulness"] == "0.8000"
-    assert ragas_rows[0]["context_recall"] == "0.4000"
-    assert ragas_rows[0]["context_precision"] == "1.0000"
+    assert not (results / "testcfg_dense_ragas.csv").exists()  # the ragas sidecar is gone
+    rows = judge_sidecar(tmp_path)
+    assert list(rows[0]) == list(judging.JUDGE_COLUMNS)  # EXACT contract, ordered
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+    assert all(r["mode"] == "dense" and r["config"] == "testcfg" for r in rows)
+    assert all(r["context_replay"] == "exact" for r in rows)  # fingerprint replay
+    assert rows[0]["question"] == "Q fid_001?" and rows[0]["type"] == "domain-relevant"
+    assert rows[0]["faithfulness"] == "0.8000"
+    assert rows[0]["answer_precision"] == "0.4000"
+    assert rows[0]["answer_recall"] == "1.0000"
 
-    # the judged sample carries replayed CONTEXT TEXT + the ledger's answer/gold; reference-based
+    # the judged row carries the ledger's stored answer vs the gold answer directly
     first = judge.scored[0]
     assert first["response"] == "The ratio is 0.69 [1]."
-    assert len(first["retrieved_contexts"]) == 2
-    assert first["retrieved_contexts"][0] == "context DOC_A page 58"
     assert "0.69" in first["reference"]
+    assert len(first["retrieved_contexts"]) == 2  # faithfulness rides replayed contexts
+    assert first["retrieved_contexts"][0] == "context DOC_A page 58"
 
-    # the runner's sim record: judge model from its OWN block, count lower bounds
+    # the pass record: judge model from its OWN block, exact hosted-call counts
     record = outcome["runs"][0]["ragas"]
     assert record["rows_judged"] == 3 and record["rows_already_judged"] == 0
     assert record["stop"] == {"reason": "completed", "detail": ""}
     assert record["judge_model"] == "fake-judge"
-    # the fake reports one call per row; the real bridge counts HTTP attempts there
-    assert record["judge_calls"] == 3
+    assert record["judge_calls"] == 3  # the fake reports one call per judged row
+    assert record["judge_retries"] == 0
 
     summary = json.loads((results / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
-    assert summary["ragas"]["rows"] == 3
-    assert summary["ragas"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)
-    assert summary["ragas"]["overall"]["context_precision"]["ranked"] == 3
+    assert summary["judge"]["rows"] == 3
+    assert summary["judge"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)
+    assert summary["judge"]["overall"]["answer_recall"]["ranked"] == 3
     assert "overall" in summary and "questions" in summary["overall"]  # base block intact
+    text = (results / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    assert "context_recall" not in text and "context_precision" not in text
+    assert "ragas" not in text  # the --ragas-era metric set is gone from new artifacts
 
     manifest = json.loads(
-        (results / "testcfg_dense_ragas_manifest.json").read_text(encoding="utf-8")
+        (results / "testcfg_dense_judge_manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["resume_key"] == "(financebench_id, mode)"
     assert manifest["judge_model"] == "fake-judge"
-    assert manifest["metrics"] == list(judging.RAGAS_METRICS)
+    assert manifest["metrics"] == list(judging.JUDGE_METRICS)
     run_record = manifest["runs"][0]
     assert run_record["stop"]["reason"] == "completed"
     assert run_record["rows_judged"] == 3
+    assert run_record["judge_calls"] == 3 and run_record["judge_retries"] == 0
 
 
-def test_run_ragas_replays_topk_from_the_row_not_the_config(tmp_path):
+def test_run_judge_replays_topk_from_the_row_not_the_config(tmp_path):
     """The retrieval replay asks for the LEDGER row's own k, not the config's."""
     judge = FakeJudge()
     retriever = base_retriever()
@@ -667,7 +754,7 @@ def test_run_ragas_replays_topk_from_the_row_not_the_config(tmp_path):
     assert tops["Q fid_003?"] == 1
 
 
-def test_run_ragas_resumes_skipping_already_judged_rows(tmp_path):
+def test_run_judge_resumes_skipping_already_judged_rows(tmp_path):
     run_full(tmp_path, judge=FakeJudge())  # first pass: judges all three
     fresh = FakeJudge()
     outcome = run_full(tmp_path, judge=fresh)  # rerun: replay-verified, all skipped
@@ -677,32 +764,46 @@ def test_run_ragas_resumes_skipping_already_judged_rows(tmp_path):
     assert record["rows_judged"] == 0
     assert record["stop"]["reason"] == "completed"
     assert fresh.calls == 0  # the new engine was never even needed
-    rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
-        )
-    )
-    assert len(rows) == 3  # append-only: no duplicate ragas rows written
+    rows = judge_sidecar(tmp_path)
+    assert len(rows) == 3  # append-only: no duplicate judged rows written
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
 
 
-def test_run_ragas_drift_row_writes_na_and_never_judges(tmp_path):
+def test_run_judge_drift_row_scores_the_answer_metrics_and_never_faithfulness(tmp_path):
+    """A drifted replay invalidates only the CONTEXT text: the stored answer vs
+    the gold answer needs no contexts, so both factual metrics are still judged
+    and only faithfulness reads n-a."""
     retriever = base_retriever()
     retriever.chunks["Q fid_002?"] = chunks(
         [("DOC_B", 13), ("DOC_OTHER", 99)]  # the ledger's DOC_OTHER:1 moved → neither order nor set
     )
     judge = FakeJudge()
-    run_full(tmp_path, judge=judge, retriever=retriever)
+    outcome = run_full(tmp_path, judge=judge, retriever=retriever)
 
-    ragas_rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
+    rows = judge_sidecar(tmp_path)
+    drift = [row for row in rows if row["financebench_id"] == "fid_002"][0]
+    assert drift["context_replay"] == "drift"  # the stale replay is on record
+    assert drift["faithfulness"] == judging.NA  # stale text never judged
+    assert drift["answer_precision"] == "0.4000"  # judged from the stored answer vs gold
+    assert drift["answer_recall"] == "1.0000"
+    scored = {entry["user_input"]: entry for entry in judge.scored}
+    assert scored["Q fid_002?"]["retrieved_contexts"] is None  # no context reached the judge
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_judged"] == 3 and record["rows_drift"] == 1  # judged WITH faith gated
+
+    summary = json.loads(
+        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(
+            encoding="utf-8"
         )
     )
-    drift = [row for row in ragas_rows if row["financebench_id"] == "fid_002"][0]
-    assert drift["context_replay"] == "drift"  # stale replay recorded, never judged
-    assert drift["faithfulness"] == judging.NA
-    assert len(judge.scored) == 2  # only the exact rows paid judge calls
+    assert summary["judge"]["overall"]["answer_precision"]["ranked"] == 3  # drift counted here
+    assert summary["judge"]["overall"]["faithfulness"]["ranked"] == 2  # exact rows only
+    assert summary["judge"]["overall"]["faithfulness"]["na"] == 1
+    assert summary["judge"]["overall"]["context_replay"]["drift"] == 1
 
+    # rerun: the drift row IS a judged key — never re-replayed, never re-judged
+    fresh = FakeJudge()
     outcome = eval_module.run_eval(
         judge_config(),
         modes=("dense",),
@@ -711,14 +812,15 @@ def test_run_ragas_drift_row_writes_na_and_never_judges(tmp_path):
         answer=ScriptedAnswer(ANSWERS),
         retriever=retriever,
         ragas=True,
-        judge_factory=lambda config: FakeJudge(),
-    )  # a rerun keeps the drift row skipped (resume skips already-present keys)
+        judge_factory=lambda config: fresh,
+    )
     record = outcome["runs"][0]["ragas"]
-    assert record["rows_already_judged"] == 3  # the n-a drift row IS a judged key
+    assert record["rows_already_judged"] == 3
     assert record["rows_judged"] == 0
+    assert fresh.calls == 0  # the replay would only drift again: never re-judged
 
 
-def test_run_ragas_set_replay_keeps_rank_blind_metrics_and_excludes_precision(tmp_path):
+def test_run_judge_set_replay_keeps_faithfulness_valid_over_the_joined_blob(tmp_path):
     retriever = base_retriever()
     retriever.chunks["Q fid_002?"] = chunks(
         [("DOC_OTHER", 1), ("DOC_B", 13)]  # SAME set, different order: RRF tie replay
@@ -726,26 +828,77 @@ def test_run_ragas_set_replay_keeps_rank_blind_metrics_and_excludes_precision(tm
     judge = FakeJudge()
     run_full(tmp_path, judge=judge, retriever=retriever)
 
-    ragas_rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
-        )
-    )
-    set_row = [row for row in ragas_rows if row["financebench_id"] == "fid_002"][0]
+    rows = judge_sidecar(tmp_path)
+    set_row = [row for row in rows if row["financebench_id"] == "fid_002"][0]
     assert set_row["context_replay"] == "set"
-    assert set_row["faithfulness"] == "0.8000"  # the rank-blind metrics are judged
-    assert set_row["context_precision"] == "1.0000"
+    assert set_row["faithfulness"] == "0.8000"  # the blob join is order-blind: valid
+    assert set_row["answer_precision"] == "0.4000" and set_row["answer_recall"] == "1.0000"
+    scored = {entry["user_input"]: entry for entry in judge.scored}
+    assert scored["Q fid_002?"]["retrieved_contexts"] == [  # the SET order, replayed as-is
+        "context DOC_OTHER page 1",
+        "context DOC_B page 13",
+    ]
 
-    summary = json.loads(
-        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+
+def test_run_judge_insufficiency_row_is_recorded_n_a_never_scored(tmp_path):
+    """A refusal is recorded as NOT EXERCISED: every judged cell n-a, zero judge
+    calls spent on it, and the row still becomes a judged key (never retried)."""
+    answers = dict(ANSWERS)
+    answers["Q fid_003?"] = canned_answer(
+        "Q fid_003?",
+        sources=[source(1, "DOC_C", 1)],
+        text=prompts.INSUFFICIENCY_STATEMENT,
+        insufficient=True,
     )
-    precision = summary["ragas"]["overall"]["context_precision"]
-    assert precision["ranked"] == 2  # ONLY exact rows count, the set row is excluded
-    assert precision["na"] == 1
-    assert summary["ragas"]["overall"]["context_replay"]["set"] == 1
+    judge = FakeJudge()
+    outcome = run_full(tmp_path, judge=judge, answers=answers)
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["stop"]["reason"] == "completed"  # the pass kept going
+    assert record["rows_insufficient"] == 1
+    assert record["rows_judged"] == 2  # the refusal never reached the judge
+    assert len(judge.scored) == 2
+
+    refusal = [row for row in judge_sidecar(tmp_path) if row["financebench_id"] == "fid_003"][0]
+    assert refusal["faithfulness"] == judging.NA  # a refusal is "not exercised", never a zero
+    assert refusal["answer_precision"] == judging.NA
+    assert refusal["answer_recall"] == judging.NA
+    assert refusal["context_replay"] == judging.NA  # no replay taken for a skipped row
+
+    # rerun: the n-a row remains a judged key — no re-attempt, no judge calls
+    fresh = FakeJudge()
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense",),
+        eval_set_path=tmp_path / "eval_set.json",
+        results_dir=tmp_path / "results" / "eval",
+        answer=ScriptedAnswer(answers),
+        ragas=True,
+        judge_factory=lambda config: fresh,
+    )
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_already_judged"] == 3 and record["rows_judged"] == 0
+    assert fresh.calls == 0
 
 
-def test_run_ragas_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
+def test_run_judge_empty_text_row_is_recorded_n_a(tmp_path):
+    answers = dict(ANSWERS)
+    answers["Q fid_002?"] = canned_answer(
+        "Q fid_002?", sources=[source(1, "DOC_B", 13)], text="   "
+    )
+    judge = FakeJudge()
+    outcome = run_full(tmp_path, judge=judge, answers=answers)
+
+    record = outcome["runs"][0]["ragas"]
+    assert record["rows_text_missing"] == 1 and record["rows_judged"] == 2
+    assert len(judge.scored) == 2
+    blank = [row for row in judge_sidecar(tmp_path) if row["financebench_id"] == "fid_002"][0]
+    assert blank["faithfulness"] == "n-a"  # no contexts, no verdict, never a zero
+    assert blank["answer_precision"] == "n-a"
+    assert blank["answer_recall"] == "n-a"
+
+
+def test_run_judge_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
     inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
     judge = FakeJudge(error=_wrapped(inner), error_on_row=2)
     outcome = run_full(tmp_path, judge=judge)
@@ -754,21 +907,17 @@ def test_run_ragas_daily_quota_429_stops_cleanly_keeping_rows(tmp_path):
     assert record["stop"]["reason"] == "daily-quota-429"
     assert record["rows_judged"] == 1  # fid_001 judged before the raise
     assert record["remaining_fids"] == ["fid_002", "fid_003"]  # resume state recorded
-    rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
-        )
-    )
+    rows = judge_sidecar(tmp_path)
     assert [r["financebench_id"] for r in rows] == ["fid_001"]  # completed rows kept
     manifest = json.loads(
-        (tmp_path / "results" / "eval" / "testcfg_dense_ragas_manifest.json").read_text(
+        (tmp_path / "results" / "eval" / "testcfg_dense_judge_manifest.json").read_text(
             encoding="utf-8"
         )
     )
     assert manifest["runs"][0]["stop"]["reason"] == "daily-quota-429"
 
 
-def test_run_ragas_daily_quota_resume_completes_the_rest(tmp_path):
+def test_run_judge_daily_quota_resume_completes_the_rest(tmp_path):
     inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
     run_full(tmp_path, judge=FakeJudge(error=_wrapped(inner), error_on_row=2))
     outcome = run_full(tmp_path, judge=FakeJudge())  # the resume pass
@@ -777,15 +926,11 @@ def test_run_ragas_daily_quota_resume_completes_the_rest(tmp_path):
     assert record["stop"]["reason"] == "completed"
     assert record["rows_already_judged"] == 1  # fid_001 skipped from the earlier pass
     assert record["rows_judged"] == 2
-    rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
-        )
-    )
+    rows = judge_sidecar(tmp_path)
     assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
 
 
-def test_run_ragas_transport_error_after_budget_stops_loudly(tmp_path):
+def test_run_judge_transport_error_after_budget_stops_loudly(tmp_path):
     judge = FakeJudge(
         error=_wrapped(TransportError(500, "HTTP request failed [500]: upstream exploded")),
         error_on_row=1,
@@ -798,7 +943,7 @@ def test_run_ragas_transport_error_after_budget_stops_loudly(tmp_path):
 
 class PoisonOnceJudge(FakeJudge):
     """Row 1 raises the instructor wrap around our judge-shaped TransportError
-    (the live cohère poisoned-thread shape: the model returned an EMPTY
+    (the live cohere poisoned-thread shape: the model returned an EMPTY
     content body, the re-ask thread carried it, OpenRouter 400'd the send);
     rows after it judge normally."""
 
@@ -815,7 +960,7 @@ class PoisonOnceJudge(FakeJudge):
         return await super().score(*args, **kwargs)
 
 
-def test_run_ragas_records_a_judge_error_row_and_continues(tmp_path):
+def test_run_judge_records_a_judge_error_row_and_continues(tmp_path):
     """A structurally broken judge response is ITS OWN row's problem: the row
     records n-a (fresh attempts cannot un-poison the thread) and the window's
     remaining rows still get judged — one bad row never ends every rerun."""
@@ -829,26 +974,22 @@ def test_run_ragas_records_a_judge_error_row_and_continues(tmp_path):
     assert record["rows_judged"] == 2  # fid_002 / fid_003 judged after the error
     assert len(judge.scored) == 2  # the poisoned row never reached a verdict
 
-    rows = list(
-        csv.DictReader(
-            (tmp_path / "results" / "eval" / "testcfg_dense_ragas.csv").open(encoding="utf-8")
-        )
-    )
+    rows = judge_sidecar(tmp_path)
     assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
     first = rows[0]
     assert first["context_replay"] == "exact"  # the replay verdict still travels
-    assert (
-        first["faithfulness"] == first["context_recall"] == first["context_precision"] == "n-a"
-    )
+    assert first["faithfulness"] == first["answer_precision"] == first["answer_recall"] == "n-a"
     assert rows[1]["faithfulness"] == "0.8000"  # the healthy rows are real judgements
     summary = json.loads(
-        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+        (tmp_path / "results" / "eval" / "testcfg_dense_summary.json").read_text(
+            encoding="utf-8"
+        )
     )
-    assert summary["ragas"]["rows"] == 3
-    assert summary["ragas"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)  # n-a excluded
+    assert summary["judge"]["rows"] == 3
+    assert summary["judge"]["overall"]["faithfulness"]["mean"] == pytest.approx(0.8)  # n-a excluded
 
 
-def test_run_ragas_record_never_carries_key_material(tmp_path):
+def test_run_judge_record_never_carries_key_material(tmp_path):
     outcome = run_full(tmp_path, judge=FakeJudge())
     text = json.dumps(outcome)
     assert "test-key" not in text  # the block's literal api_key never leaves the client
