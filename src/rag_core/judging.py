@@ -53,12 +53,17 @@ the eval ledger was charged for.
 
 Artifact shapes: a per-(config, mode) judge sidecar CSV
 `<config>_<mode>_judge.csv` appended keyed by (financebench_id, mode) —
-reruns skip already-judged rows and judge only the missing ones — with the run
-summary re-merged with a `judge` block (per-question-type and overall means
-with ranked/n-a coverage counts), and a cumulative
-`<config>_<mode>_judge_manifest.json` carrying each pass record. The ledger
-stays the source of truth for the deterministic + answer columns; the report
-and summary CSV surfaces land in later tickets.
+reruns skip already-judged rows and judge only the missing ones — with BOTH
+summary surfaces re-rendered from ONE summary dict each pass (ticket 04):
+the canonical JSON re-merged with a `judge` block (per-question-type and
+overall means with ranked/na coverage counts) AND the human summary CSV
+re-written with the judged means beside their coverage counts, both from the
+same dict, plus a cumulative `<config>_<mode>_judge_manifest.json` carrying
+each pass record. The console prints the ONE summary table whose column set
+matches the summary CSV (`eval_summary.format_summary`; its judged lines
+refreshed over the deterministic-only pass's print — the separate judged
+console block is dead). The ledger stays the source of truth for the
+deterministic + answer columns; the report surface lands in a later ticket.
 
 Judged row paper contract: `context_replay` records how the judged contexts
 were reconstructed — the base CSV stores only retrieval FINGERPRINTS
@@ -107,6 +112,7 @@ from openai import AsyncOpenAI
 
 from rag_core.config import resolve_api_key
 from rag_core.embeddings import TransportError, should_retry
+from rag_core.eval_summary import format_summary, summary_csv_path, write_summary_csv
 from rag_core.interfaces import Chunk
 
 DEFAULT_RETRIES = 3  # burst-429 + transient-upstream retry budget (ADR-0002)
@@ -634,30 +640,6 @@ def merge_with_summary(
     return merged
 
 
-def format_judge_summary(judge_summary: Mapping[str, Any]) -> str:
-    """The console lines under the eval summary (ASCII-safe), one per group."""
-
-    def line(label: str, block: Mapping[str, Any], suffix: str = "") -> str:
-        def mean(name: str, entry: Mapping[str, Any] | None = None) -> str:
-            entry = (entry or block).get(name) or {}
-            value = (entry or {}).get("mean")
-            return "-" if value is None else f"{value * 100:.1f}%"
-
-        judged = block["faithfulness"]["ranked"] + block["faithfulness"]["na"]
-        replay = block["context_replay"]
-        return (
-            f"{label:<20} {judged:>4} faith {mean('faithfulness'):>6} "
-            f"prec {mean('answer_precision'):>6} recall {mean('answer_recall'):>6} "
-            f"| replay e/s/d {replay['exact']}/{replay['set']}/{replay['drift']}{suffix}"
-        )
-
-    lines = [f"== judge — rows judged so far: {judge_summary['rows']} =="]
-    for question_type, block in judge_summary["by_question_type"].items():
-        lines.append(line(question_type, block))
-    lines.append(line("overall", judge_summary["overall"]))
-    return "\n".join(lines)
-
-
 # --- the pass runner ------------------------------------------------------------
 
 
@@ -924,14 +906,22 @@ def run_judge(
         mode=mode,
         top_k=int((config.get("retrieval") or {}).get("top_k") or DEFAULT_TOP_K),
     )
-    _write_json(summary_path, merge_with_summary(base_summary, judge_summary))
-    if judge_rows:
-        print(format_judge_summary(judge_summary))
+    # BOTH summary surfaces render from ONE summary dict (ticket 04): the
+    # canonical JSON gains the judged block, the human summary CSV re-renders
+    # with the judged means and their coverage counts beside them.
+    summary_csv = summary_csv_path(results_dir, config_name, mode)
+    merged_summary = merge_with_summary(base_summary, judge_summary)
+    _write_json(summary_path, merged_summary)
+    write_summary_csv(summary_csv, merged_summary)
+    # the ONE summary table refreshed with judged columns — the separate judged
+    # console block is dead (ticket 04)
+    print(format_summary(merged_summary))
     if record["stop"]["reason"] == "daily-quota-429":
         print(
             "STOP: judge daily quota reached — judged rows so far are kept "
             "(append-only); rerun the same command to resume."
         )
+    record["summary_csv"] = str(summary_csv)
 
     manifest_path = judge_manifest_path(results_dir, config_name, mode)
     write_manifest(
