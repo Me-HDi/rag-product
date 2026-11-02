@@ -5,8 +5,10 @@ end-to-end slice whose retrieval and answer quality can be measured deterministi
 Filings (the greedy top-20 doc-selection list, covering 74 of the open set's 150 Questions)
 parsed, chunked, and indexed into one Qdrant collection per embedding model behind the
 `docs_active` alias; retrieval and answering through three small CLIs; numeric questions
-answer with units and a brief calculation; a deterministic metric suite with an optional
-ragas judge; the dense-mode eval run is stored as the official baseline-to-beat. Every model
+answer with units and a brief calculation; a deterministic metric suite plus a judged
+answer-quality suite (faithfulness, answer precision, answer recall) over the config's
+own judge endpoint; the dense-mode eval run is marked as the official baseline-to-beat
+only when an operator runs it with `--mark-baseline`. Every model
 dependency (chat LLM, embeddings, reranker, judge) sits behind a small interface whose
 provider, base_url, model, and key come only from config/env — no provider names in pipeline
 code, so "change an endpoint" is an edit, not a refactor (ADR-0001). The active endpoints are
@@ -34,7 +36,7 @@ rag_core/          the package: all pipeline logic, zero provider names
   prompts.py       numbered sources, [n] citations, numeric + insufficiency rules (pure functions)
   pipeline.py      answer(question, config): retrieve → (rerank) → prompt → generate → artifacts
   eval.py          the eval runner: resumable CSV, type-broken summary, baseline marking
-  judging.py       ragas collections metrics + the judge client over eval.judge_llm ONLY
+  judging.py       the judged answer metrics (faithfulness, answer precision, answer recall) + the judge client over eval.judge_llm ONLY
   page_offset.py   the gold-page-offset probe logic
   interfaces.py    LLM / Embeddings / Retriever / Reranker seams (the only provider seams)
   logging_setup.py structured per-stage JSONL logs
@@ -48,8 +50,8 @@ configs/
   docs_20.txt      the committed 20-Filing doc-selection list
   secrets.example.yaml   template shape for configs/secrets.yaml (git-ignored, never committed)
 results/          run artifacts (per-directory listing under Data lifecycle)
-tests/            pytest suite (357 tests)
-docs/adr/         0001 provider-agnostic endpoints · 0002 retry policy · 0003 embeddings supersedence
+tests/            pytest suite (392 tests, offline)
+docs/adr/         0001 provider-agnostic endpoints · 0002 retry policy · 0003 embeddings supersedence · 0004 answer-level judged metrics
 ```
 
 Data-boundary note: `data/` (FinanceBench JSONLs, PDFs, caches, `eval_set.json`) is
@@ -86,7 +88,7 @@ What actually must run, and why:
   LOCAL FALLBACK position (`src/rag_core/base.yaml` defaults to `localhost:8081/v1`) — it is
   consulted only when a config overlay points embeddings back at localhost. First boot
   downloads the BAAI/bge-m3 weights (~2.3 GB) into its volume — allow 15–30 min, then
-  `GET http://localhost:8081/health`. Chat and the ragas judge are NEVER containers here.
+  `GET http://localhost:8081/health`. Chat and the judged pass (through `eval.judge_llm`) are NEVER containers here.
 - **Order matters**: `select` derives the doc-selection list and eval set; `ingest` boots
   against the ACTIVE embedding endpoint (it probes the served vector length against the
   configured dimensions BEFORE creating anything — a mismatch fails the run there); `digest`
@@ -148,7 +150,7 @@ uv run python -m apps.cli ask "Is CVS Health a capital-intensive business based 
 |  | `--limit N` | none | Cap the Question count — head of the stable id order, deterministic, never random. |
 |  | `--ids-file PATH` | none | Committed id list (one financebench_id per line, `#` comments); its order is the run order. Use it for paced passes (day samples). |
 |  | `--mark-baseline` | false | After the run, write `results/eval/baseline.json` marking THIS run's artifacts as the official baseline-to-beat. |
-|  | `--ragas` | false | After the base pass, judge the three ragas metrics over completed rows (see the ragas section). |
+|  | `--judge none\|dense\|hybrid\|both` | `both` | Which answered modes the judged pass scores (faithfulness, answer_precision, answer_recall) after their answer pass, over the config's OWN `eval.judge_llm` endpoint; appends a resumable per-(config, mode) judge sidecar CSV. `none` keeps the round deterministic-only (zero judge calls, no judged artifacts), `dense` / `hybrid` narrow the judged spend. A daily-quota 429 stops cleanly (exit stays 0); other transport failures exit non-zero. |
 |  | `--results-dir` | `results/eval` | Artifact directory. |
 
 Exit codes: 0 on a normal stop AND on the clean daily-quota 429 stop (rows + resume state
@@ -237,18 +239,20 @@ mismatch fails the run at boot, before a point exists.
 | `table_mode` | `accurate` | TableFormer mode: tables carry the benchmark's gold numbers. |
 | `num_threads` | `12` | Logical cores on the authoring box (`os.cpu_count()`); parse is CPU-bound — overlay per machine. |
 
-### `eval.judge_llm` — the ragas judge, its OWN block (never `serving.llm`)
+### `eval.judge_llm` — the judged pass, its OWN block (never `serving.llm`)
 
 | option | base → active | effect |
 |---|---|---|
 | `provider` / `base_url` / `model` | `openai` / `null` / `null` → `https://openrouter.ai/api/v1` / `cohere/north-mini-code:free` | The judge endpoint. Judging is decoupled from answering by construction. |
 | `api_key_env` | `null` (key from `configs/secrets.yaml` as `eval.judge_llm.api_key`) | Same resolution rules as every block. |
-| `temperature` | `0` | PINNED (= ragas's own default 0.01 would not do). |
+| `temperature` | `0` | PINNED (ragas's own default is 0.01; the judge never rides it). |
 | `retries` | `3` | ADR-0002 backoff on the judge transport. |
 | `timeout` | `60` → `90` | Seconds per judge request (raised in the overlay). |
-| `max_tokens` | `4096` → `8192` | The judge's own generation cap (ragas's 1024 default truncates the structured JSON). Raised 4096→8192 after a documented finding (2026-10-28): the cohere judge REASONS on large faithfulness prompts and burned the whole 4096 cap on its reasoning trace (`finish_reason='length'`, content `None` → judge-error rows); 8192 gives the JSON its headroom after the trace. Re-probe one parked row before spending a window (if the judge 400s on 8192, revert to 4096). |
+| `max_tokens` | `4096` → `8192` | The judge's own generation cap (the judged metrics' library default is 1024, which truncates structured JSON on real 10-K contexts). Raised 4096→8192 after a documented finding (2026-10-28): the cohere judge REASONS on large faithfulness prompts and burns the whole cap on its reasoning trace (`finish_reason='length'`, content `None` → judge-error rows); 8192 gives the JSON headroom after the trace. Re-probe one parked row before spending a window (if the judge 400s on 8192, revert to 4096). |
+| `atomicity` | unset (library default `low`) | OPTIONAL claim-decomposition granularity for `answer_precision` / `answer_recall`: `low` (fewer, broader claims) or `high` (more atomic claims). Library default `low`; raises claim-decomposition call spend at `high`. |
+| `coverage` | unset (library default `low`) | OPTIONAL coverage depth for `answer_precision` / `answer_recall`: `low` (partial) or `high` (comprehensive). Library default `low`; raises call spend at `high`. |
 
-`eval.embeddings` — present but UNUSED by the three chosen ragas metrics this milestone.
+`eval.embeddings` — present but UNUSED by the judged suite (which replays contexts offline and judges answer text directly).
 `eval.limit` — a null cap position in base; run caps are set per run with the CLI `--limit`
 flag (the runner does not read the config key).
 
@@ -278,7 +282,7 @@ Swap targets — decide FIRST which block moves:
 
 - `serving.llm` — answers change, embeddings do not. Nothing re-indexes; the judge is
   untouched (its own block).
-- `eval.judge_llm` — only ragas rows are affected; answers and the baseline stand.
+- `eval.judge_llm` — only the judged pass for that config's rows is affected (faithfulness, answer_precision, answer_recall); answers and the baseline stand.
 - `embeddings` — the ONE expensive change: it redefines the collection (next section).
 
 (a) **A different hosted OpenAI-compatible route.** Edit ONLY `base_url`, `model` and the
@@ -352,11 +356,16 @@ shrink); `--prune` with `--limit` is the explicit shrink override.
     run ledger — the idempotency series), `point_counts.json`, `stage_logs.jsonl`.
   - `results/ask/` — `last_answer.json` per run, committed console records
     (`run_dense_console.txt`, `run_hybrid_console.txt`), `stage_logs.jsonl`.
-  - `results/eval/` — per-(config, mode) resumable CSVs (`default_dense.csv`,
-    `default_hybrid.csv`), a type-broken summary per file (`*_summary.json`), cumulative
-    manifests (`*_manifest.json`: config, models, run records, request-count lower bounds),
-    `baseline.json` (the stored baseline), the ragas sidecar (`default_dense_ragas.csv`,
-    its manifest), the stratified subset id list (`ragas_subset_ids.txt`), stage logs.
+  - `results/eval/` — per-(config, mode) files: the append-only ledger CSV
+    (`default_dense.csv`, `default_hybrid.csv`), a derived per-question report CSV
+    (`*_report.csv`), a judge sidecar CSV when the judged pass ran (`*_judge.csv`,
+    resumable like the ledger), a type-broken summary on *two* surfaces (`*_summary.json`
+    canonical plus the human `*_summary.csv`), cumulative manifests (`*_manifest.json` for
+    the deterministic pass and `*_judge_manifest.json` for the judged pass: config, models,
+    run records, request-count lower bounds), `baseline.json` only after an operator
+    `--mark-baseline` run (deliberately absent otherwise), the committed id lists
+    (`sample_day1.txt`, `sample_11_balanced.txt`, `ragas_subset_ids.txt`,
+    `ragas_smoke_ids_1row.txt`), stage logs.
 
 ## Measurement praxis
 
@@ -383,29 +392,38 @@ stands and page metrics below are interpreted in served-page space.
 | `any_gold_page_hit` | At least one gold page appears among the retrieved pages (per the confirmed offset). |
 | `all_gold_pages_hit` | EVERY gold page of the Question appears. |
 | `page_mrr` | Mean reciprocal rank of the best gold page among retrieved results. |
-| `numeric_match` | Numbers from answer vs. gold answer, 1% relative tolerance, units/rounding normalized (n-a when either side has no number). |
+| `numeric_match` | Detail column (not judged): numbers from answer vs. gold answer, 1% relative tolerance, units/rounding normalized; n-a when the answer took the insufficiency escape or the gold carries no number. Counted (applicable / n-a) in the summary, never as a fourth judged metric. |
 
-**3. The dense baseline workflow.** `--mark-baseline` writes `results/eval/baseline.json`
-after a run, making it THE number-to-beat (spec user story 25); a later run supersedes it by
-writing a new baseline.json. The stored baseline (marked 2026-10-25, config `default`,
-mode `dense`, top_k 8, 74 Questions, models
-`nvidia/nemotron-3.5-super-vl:free` + `nvidia/nemotron-3-embed-1b:free`):
+**2b. Judged answer metrics (automatic pass, default `both` modes) — over the config's OWN
+`eval.judge_llm` endpoint, contexts replayed offline (zero embed calls):**
 
-| metric | value |
+| metric | meaning |
 |---|---|
-| filing_hit | 0.9730 |
-| any_gold_page_hit | 0.3919 |
-| all_gold_pages_hit | 0.3108 |
-| page_mrr | 0.4766 |
-| numeric_match | 0.5217 (23 applicable, 51 n-a) |
+| `faithfulness` | Whether each claim in the answer is supported by the replayed retrieved context; n-a on rows whose contexts drifted (never judged against stale text), on insufficiency-escape rows, and on judge structural failures. |
+| `answer_precision` | Claim-level precision of the answer against the gold answer (answer claims supported by the gold). Judge never needs contexts, so a drift row still gets it. |
+| `answer_recall` | Claim-level recall against the gold answer (gold claims captured by the answer). Judge never needs contexts, so a drift row still gets it. |
 
-Interpretation with the offset verdict confirmed: Filing-level retrieval is near-ceiling;
-the page window is the gap — 29 of 74 Questions show at least one gold page among their
-retrieved results, 23 of 74 show all of them, and the artifact records `page_mrr_ranked: 29`
-(the rank-bearing rows behind the 0.4766 mean). Numeric answers check out on 12 of the 23
-applicable rows (n-a on the 51 rows where answer and gold answer carry no comparable
-number). The hybrid run exists for comparison (`results/eval/default_hybrid.csv` and
-`default_hybrid_summary.json`, same layout as the dense artifacts).
+Judged cells read `n-a` in the derived report until that row's judgment exists, so a
+multi-window round stays readable mid-staging; drift rows show `answer_precision` /
+`answer_recall` with `faithfulness` `n-a`; insufficiency rows show all judged cells
+`n-a`. Every aggregate prints its coverage count next to its mean (small-n
+question types cannot masquerade as rates), and the summary CSV mirrors the
+console table exactly for the `n`, `filing`, `any_pg`, `all_pg`, `page_mrr`,
+`answer_precision`, `answer_recall`, `faithfulness` plus `*_ranked` columns.
+
+**3. The (new) dense baseline workflow.** `baseline.json` is NEVER written unless an
+operator runs a completed round with `--mark-baseline`; there is no live `baseline.json` in
+the results directory until then, and that absence is deliberate. A later run supersedes a
+marker only when its operator also passes the flag. The old measured numbers predate the
+new suite and live on in `git history` (the commits before the retool) rather than being
+re-quoted here as a baseline to beat; the new baseline is the first completed run of the
+11-question balanced sample in dense mode under `faithfulness`, `answer_precision`, and
+`answer_recall`, with the hybrid run as comparison. The first marked round records the
+whole artifact family (ledger CSV, judge sidecar, report CSV, both summary surfaces,
+manifest) and a metrics snapshot under the new names; `--mark-baseline` is written LAST,
+so a partial or `--judge none` round can become a marker only by explicit operator
+decision and records the judged metrics with absent means and zero counts when no
+judgments exist.
 
 **4. The summary breaks down by question_type.** `*_summary.json` reports one overall block
 plus a `by_question_type` block over `domain-relevant` / `metrics-generated` /
@@ -451,26 +469,32 @@ it deliberately means: uncomment the commented compose service (TEI with
 overlay, then set `reranker.enabled: true` — reranked calls appear side by side with the
 baseline (never replacing it, per the measurement praxis).
 
-## ragas judging — optional, graded into its own windows
+## Judged answer metrics — automatic pass, multi-window honest
 
-Judging is a separate pass behind `eval --ragas`, evaluated metric by metric by the
-config's OWN `eval.judge_llm` block (the judge never couples to `serving.llm`):
+The judged pass is BUILT IN to `apps.eval run` (default `--judge both`) and runs after the
+answer passes, over the config's OWN `eval.judge_llm` block (the judge never couples to
+`serving.llm`). Judged metrics: `faithfulness`, `answer_precision`, `answer_recall`; see
+the table in Measurement praxis. Relevant to pacing:
 
-- three metrics now: faithfulness, context recall, context precision; contexts are
-  REPLAYED offline from the stored rows (no re-answering).
-- cost model: about 11 judge calls per judged row at top_k 8 (2 faithfulness statements on
-  typical answers + 1 context recall + 8 context precision), verified by the
-  1-row smoke record (`judge_calls: 11`). The free-pool daily quota is shared across free
-  models and run days are costly — passes therefore stage across daily windows.
-- pacing vehicle: committed
-  `results/eval/ragas_subset_ids.txt` (a stratified 15-Question subset); rows append per
-  `(financebench_id, mode)` — already-judged rows are skipped on every rerun, so windows
-  resumable for free.
-- hardening built in: a row whose judge call fails structurally is recorded n-a IN the
-  pass (the pass CONTINUES instead of aborting), and the window record lands in
-  `default_dense_ragas_manifest.json` with exact call/retry accounting per window.
-- ragas is NOT part of the milestone's acceptance criteria — it is a qualitative layer
-  next to the deterministic metrics.
+- The pass REPLAYS contexts offline from the stored ledger rows (zero embed calls) and
+  judges answer text directly; a row that replayed as `drift` still gets
+  `answer_precision` / `answer_recall`, only its `faithfulness` reads n-a.
+- Cost model: about 8 judge calls per judged row per mode at the default claim
+  decomposition (`1` faithfulness statement pass + claim extraction on both answer and
+  gold + per-claim verdicts), scaled by `atomicity`/`coverage` set to `high` and by
+  answer length. The free-pool daily quota is one shared pool across all three model
+  blocks on run days, so a full round stages across daily windows.
+- Rows append to a per-(config, mode) judge sidecar (`*_judge.csv`) keyed by
+  `(financebench_id, mode)`; already-judged rows are skipped on every rerun, so each
+  window is resumable. A daily-quota 429 stops the pass cleanly with exit 0 and leaves
+  the resume state (`remaining_ids`) in `*_judge_manifest.json`; other transport failures
+  exit non-zero and surface real provider breakage.
+- Coverage honesty: insufficiency-escape rows and rows with empty expected text land as
+  n-a in every judged cell (counted, never scored as zero), and `--judge none` keeps
+  the whole round deterministic-only (zero judge calls, no judged artifacts, report all
+  judged cells n-a) for a cheap round or a bad quota day.
+- `--judge none|dense|hybrid|both` narrows where judged spend lands: `--mode hybrid
+  --judge both` judges hybrid only; `--mode both --judge dense` judges dense only.
 
 ## Acceptance walkthrough
 
@@ -491,7 +515,7 @@ and the README section that documents it.
 
 ```bash
 uv sync                 # environment (Python >= 3.13)
-uv run pytest           # unit + seam suite: 357 tests, network-free, Qdrant-free
+uv run pytest           # unit + seam suite: 392 tests, network-free, Qdrant-free
 uv run ruff check       # lint (E, F, I; line length 100)
 ```
 
@@ -500,7 +524,10 @@ Chunk, served page, gold page, gold page offset, eval set, doc-selection list, b
 Citation, endpoint, retrieval mode), `docs/adr/0001-provider-agnostic-model-endpoints.md`
 (the swap contract), `docs/adr/0002-transient-transport-failures-are-retried.md` (retry
 policy), `docs/adr/0003-milestone-1-embeddings-moved-to-the-hosted-free-route.md`
-(embeddings routing supersedence). Tracker convention: milestone/issue markdown files live
+(embeddings routing supersedence),
+`docs/adr/0004-answer-level-judged-metrics-replace-the-judged-retrieval-metrics.md`
+(judged retrieval metrics retired in favour of answer-level faithfulness / answer precision /
+answer recall; staged across daily quota windows). Tracker convention: milestone/issue markdown files live
 under `.scratch/rag-m1/issues/` (see `docs/agents/issue-tracker.md`).
 
 ---
