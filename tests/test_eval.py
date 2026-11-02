@@ -675,6 +675,39 @@ def test_run_eval_records_config_offset_and_summary_type_breakdown(tmp_path):
     assert summary["overall"]["any_gold_page_hit"] == pytest.approx(1 / 3)
 
 
+def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(tmp_path):
+    """A deterministic-only round (ticket 02's none shape: the summary JSON
+    rewritten WITHOUT the `judge` key) writes the HUMAN summary CSV beside it
+    from the SAME dict — deterministic cells exact, judged cells absent-marked
+    (n-a means, 0 coverage counts), never rendered as zeroes."""
+    from rag_core import eval_summary
+
+    eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
+    outcome = run_dense(eval_set, results_dir=results_dir, answer=ScriptedAnswer(ANSWERS))
+
+    path = results_dir / "testcfg_dense_summary.csv"
+    assert outcome["runs"][0]["summary_csv"] == str(path)
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert list(rows[0]) == list(eval_summary.SUMMARY_COLUMNS)
+    assert [row["question_type"] for row in rows] == [
+        "domain-relevant",
+        "metrics-generated",
+        "novel-generated",
+        "overall",
+    ]
+    overall = rows[-1]
+    assert overall["n"] == "3"
+    assert overall["filing"] == "1.0000" and overall["any_pg"] == "1.0000"
+    assert overall["all_pg"] == "0.6667"
+    assert overall["page_mrr"] == "0.8333" and overall["page_mrr_ranked"] == "3"
+    for metric in ("answer_precision", "answer_recall", "faithfulness"):
+        assert overall[metric] == "n-a"
+        assert overall[f"{metric}_ranked"] == "0"
+    per_type = rows[0]
+    assert per_type["page_mrr"] == "0.5000" and per_type["page_mrr_ranked"] == "1"
+
+
 def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
     eval_set = tmp_eval_set(tmp_path)
     results_dir = tmp_path / "results" / "eval"

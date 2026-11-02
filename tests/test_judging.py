@@ -552,20 +552,6 @@ def test_merge_with_summary_keeps_the_base_block_untouched_and_drops_the_ragas_k
     assert "ragas" not in merged  # the --ragas-era key is gone
 
 
-def test_format_judge_summary_renders_console_lines():
-    summary = judging.summarize_judge(
-        [
-            {**empty_row("a"), "type": "domain-relevant",
-             "faithfulness": "0.8000", "answer_precision": "0.4000",
-             "answer_recall": "1.0000", "context_replay": "exact"}
-        ]
-    )
-    text = judging.format_judge_summary(summary)
-    assert "== judge — rows judged so far: 1 ==" in text
-    assert "domain-relevant" in text and "overall" in text
-    assert "80.0%" in text and "40.0%" in text and "100.0%" in text
-
-
 # --- the judged engine construction ---------------------------------------------
 
 
@@ -743,6 +729,70 @@ def test_run_judge_judges_completed_rows_into_the_judge_sidecar(tmp_path):
     assert run_record["judge_calls"] == 3 and run_record["judge_retries"] == 0
 
 
+def test_run_judge_rewrites_the_summary_csv_with_the_judged_means(tmp_path):
+    """The judged pass rewrites BOTH summary surfaces from ONE summary dict:
+    the summary CSV gains the judged means with their `*_ranked` coverage
+    counts rendered beside them — the same judged state the JSON block holds —
+    and every pass record carries the summary CSV path (ticket 05's marker)."""
+    outcome = run_full(tmp_path, judge=FakeJudge())
+
+    results = tmp_path / "results" / "eval"
+    path = results / "testcfg_dense_summary.csv"
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert [row["question_type"] for row in rows] == [
+        "domain-relevant",
+        "metrics-generated",
+        "novel-generated",
+        "overall",
+    ]
+    overall = rows[-1]
+    assert overall["n"] == "3"
+    assert overall["answer_precision"] == "0.4000"  # the judged means run over finite cells
+    assert overall["answer_precision_ranked"] == "3"
+    assert overall["answer_recall"] == "1.0000" and overall["answer_recall_ranked"] == "3"
+    assert overall["faithfulness"] == "0.8000" and overall["faithfulness_ranked"] == "3"
+    per_type = rows[0]
+    assert per_type["faithfulness"] == "0.8000" and per_type["faithfulness_ranked"] == "1"
+
+    # both surfaces come from the SAME summary dict: the JSON's judged block
+    # and the CSV's judged columns agree
+    summary = json.loads((results / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
+    assert summary["judge"]["overall"]["answer_precision"]["mean"] == pytest.approx(0.4)
+    assert summary["overall"]["numeric_na"] == 1  # numeric_na preserved in the JSON block
+    assert "ragas" not in summary  # no ragas block rides the summary
+
+    # the path rides BOTH pass records (deterministic + judged) and the judged manifest
+    assert outcome["runs"][0]["summary_csv"] == str(path)
+    assert outcome["runs"][0]["judge"]["summary_csv"] == str(path)
+    judged_manifest = json.loads(
+        (results / "testcfg_dense_judge_manifest.json").read_text(encoding="utf-8")
+    )
+    judged_manifest_run = judged_manifest["runs"][0]
+    assert judged_manifest_run["summary_csv"] == str(path)
+    assert judged_manifest_run["csv"] == str(results / "testcfg_dense_judge.csv")
+
+
+def test_judged_console_prints_one_table_and_no_judged_block(tmp_path, capsys):
+    """Ticket 04's console contract: the judged pass's console lines are the ONE
+    summary table refreshed with judged columns — the separate judged console
+    block (`== judge — rows judged so far ...` + its per-type lines) is dead,
+    while the judged STOP/resume phrasing stays where it moves with the table."""
+    run_full(tmp_path, judge=FakeJudge())
+    console = capsys.readouterr().out
+
+    assert "== judge — rows judged so far" not in console  # the second block is gone
+    assert (
+        console.count("== eval summary — config=testcfg | mode=dense") == 2
+    )  # answer pass + judged refresh
+    # the refreshed table carries the judged numbers (a staged window's reading
+    # needs no CSV open) — judged percents print where the fake verdicts live
+    assert "prec_r" in console and "faith_r" in console  # the CSV-matching column set
+    assert "40.0%" in console and "80.0%" in console  # judged means are visible
+    assert "100.0%" in console  # recall column filled too
+    # the deterministic table before the judged pass marked the judged columns
+    assert console.count("prec") >= 3  # header + judged rows over both prints
+
+
 def test_run_judge_replays_topk_from_the_row_not_the_config(tmp_path):
     """The retrieval replay asks for the LEDGER row's own k, not the config's."""
     judge = FakeJudge()
@@ -801,6 +851,24 @@ def test_run_judge_drift_row_scores_the_answer_metrics_and_never_faithfulness(tm
     assert summary["judge"]["overall"]["faithfulness"]["ranked"] == 2  # exact rows only
     assert summary["judge"]["overall"]["faithfulness"]["na"] == 1
     assert summary["judge"]["overall"]["context_replay"]["drift"] == 1
+
+    # the summary CSV renders the SAME judged state from the same dict: the
+    # drift-gated faithfulness is absent-but-counted (never a fake value)
+    csv_rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_summary.csv").open(
+                encoding="utf-8"
+            )
+        )
+    )
+    by_type = {row["question_type"]: row for row in csv_rows}
+    drift_type = by_type["metrics-generated"]
+    assert drift_type["faithfulness"] == "n-a" and drift_type["faithfulness_ranked"] == "0"
+    assert drift_type["answer_precision"] == "0.4000"  # judged from the stored texts
+    assert drift_type["answer_precision_ranked"] == "1"
+    overall = csv_rows[-1]
+    assert overall["faithfulness"] == "0.8000" and overall["faithfulness_ranked"] == "2"
+    assert overall["answer_precision_ranked"] == "3"  # the drift row's finite cell
 
     # rerun: the drift row IS a judged key — never re-replayed, never re-judged
     fresh = FakeJudge()
@@ -863,6 +931,21 @@ def test_run_judge_insufficiency_row_is_recorded_n_a_never_scored(tmp_path):
     assert refusal["answer_precision"] == judging.NA
     assert refusal["answer_recall"] == judging.NA
     assert refusal["context_replay"] == judging.NA  # no replay taken for a skipped row
+
+    # the summary CSV marks the refusal group's judged columns the same way:
+    # coverage counts where the judged rows exist, absence marks where none
+    csv_rows = list(
+        csv.DictReader(
+            (tmp_path / "results" / "eval" / "testcfg_dense_summary.csv").open(encoding="utf-8")
+        )
+    )
+    by_type = {row["question_type"]: row for row in csv_rows}
+    refused = by_type["novel-generated"]
+    for metric in ("answer_precision", "answer_recall", "faithfulness"):
+        assert refused[metric] == "n-a" and refused[f"{metric}_ranked"] == "0"
+    overall = csv_rows[-1]
+    assert overall["answer_precision_ranked"] == "2"  # the refusal never fakes a value
+    assert overall["faithfulness"] == "0.8000" and overall["faithfulness_ranked"] == "2"
 
     # rerun: the n-a row remains a judged key — no re-attempt, no judge calls
     fresh = FakeJudge()

@@ -74,6 +74,13 @@ non-zero. `--mode` and `--judge` stay orthogonal
 `--mark-baseline` writes `results/eval/baseline.json`, the durable,
 self-describing pointer at THE official baseline-to-beat (the dense run); a
 later run supersedes the baseline by writing a new one.
+
+The summary is ONE dict per (config, mode) (`summarize`) rendered three ways:
+the canonical summary JSON, the HUMAN summary CSV
+(`<config>_<mode>_summary.csv`, written by `rag_core.eval_summary` from the
+SAME dict), and the ONE console table whose column set matches the CSV —
+`--judge none` rounds render with the judged columns absent-but-marked, never
+as zeroes.
 """
 
 from __future__ import annotations
@@ -89,6 +96,11 @@ from typing import Any
 
 from rag_core import page_offset, prompts
 from rag_core.embeddings import TransportError
+from rag_core.eval_summary import (  # the summary surfaces (ticket 04)
+    format_summary,
+    summary_csv_path,
+    write_summary_csv,
+)
 from rag_core.pipeline import Answer
 from rag_core.pipeline import answer as pipeline_answer
 from rag_core.selection import EVAL_SET_PATH
@@ -479,36 +491,6 @@ def summarize(
     }
 
 
-def format_summary(summary: Mapping[str, Any]) -> str:
-    """The console rendering of one run's summary (ASCII-safe)."""
-    header = (
-        f"== eval summary — config={summary['config']} | mode={summary['mode']} "
-        f"| top_k={summary['top_k']} | csv rows: {summary['rows']} =="
-    )
-    columns = (
-        f"{'question_type':<20} {'n':>3} {'filing':>8} {'any_pg':>8} {'all_pg':>8} "
-        f"{'page_mrr':>9} {'numeric':>8} {'numeric_na':>10}"
-    )
-    lines = [header, columns]
-
-    def render(block: Mapping[str, Any], name: str, suffix: str = "") -> str:
-        pct = lambda rate: "-" if rate is None else f"{rate * 100:.1f}%"  # noqa: E731
-        mrr = "-" if block["page_mrr"] is None else f"{block['page_mrr']:.4f}"
-        numeric = (
-            "-" if block["numeric_match"] is None else f"{block['numeric_match'] * 100:.1f}%"
-        )
-        return (
-            f"{name:<20} {block['questions']:>3} {pct(block['filing_hit']):>8} "
-            f"{pct(block['any_gold_page_hit']):>8} {pct(block['all_gold_pages_hit']):>8} "
-            f"{mrr:>9} {numeric:>8} {block['numeric_na']:>10}{suffix}"
-        )
-
-    for question_type, block in summary["by_question_type"].items():
-        lines.append(render(block, question_type))
-    lines.append(render(summary["overall"], "overall"))
-    return "\n".join(lines)
-
-
 # --- CSV file helpers (append-only + resumable) --------------------------------
 
 
@@ -824,6 +806,11 @@ def _run_mode(
     summary = summarize(rows, config_name=str(config.name), mode=mode, top_k=top_k)
     summary_path = results_dir / f"{config.name}_{mode}_summary.json"
     _write_json(summary_path, summary)
+    # the human summary CSV rides the SAME summary dict (ticket 04): both
+    # summary surfaces never drift apart
+    summary_csv = write_summary_csv(
+        summary_csv_path(results_dir, str(config.name), mode), summary
+    )
     record = {
         "date": _now(now),
         "config": str(config.name),
@@ -848,6 +835,7 @@ def _run_mode(
         "remaining_ids": remaining,
         "csv": str(csv_path),
         "summary": str(summary_path),
+        "summary_csv": str(summary_csv),
     }
     manifest_path = results_dir / f"{config.name}_{mode}_manifest.json"
     write_manifest(
