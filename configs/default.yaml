@@ -70,8 +70,8 @@ eval:
   #     judge-error; 3 rows parked n-a). max_tokens raised to 8192 so the JSON
   #     fits after the trace; probe ONE parked row before spending a window
   #     (if the judge 400s on max_tokens=8192, revert to 4096 for the pass).
-    base_url: https://openrouter.ai/api/v1
-    model: cohere/north-mini-code:free
+    base_url: https://ollama.com/v1 
+    model: beam
     temperature: 0
     retries: 3
     timeout: 90
