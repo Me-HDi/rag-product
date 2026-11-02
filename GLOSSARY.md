@@ -65,8 +65,16 @@ Fraction of eval questions where gold content appears among the top-k retrieved 
 Mean reciprocal rank of the best gold page among retrieved results.
 
 **Numeric match**:
-Deterministic comparison of numbers extracted from the answer and the gold answer under a relative tolerance (default 1%), respecting units and rounding.
+Deterministic comparison of numbers extracted from the answer and the gold answer under a relative tolerance (default 1%), respecting units and rounding. Reported as a detail column in the per-question report and counted (applicable vs. n-a) in the summary, not one of the judged metrics — determinism stays a click away without crowding the judged suite.
 
+**Faithfulness**:
+Judged metric: how well the answer stays grounded in the retrieved context, measured claim by claim. A row whose contexts do not replay exactly is scored n-a rather than judged against stale text.
+
+**Answer Precision**:
+Judged metric: claim-level precision of the answer against the gold answer — how many of the answer's claims the gold answer supports. Reported without contexts so replay drift never blocks it.
+
+**Answer Recall**:
+Judged metric: claim-level recall against the gold answer — how many of the gold answer's claims the answer captures. Reported without contexts so replay drift never blocks it.
 ### Serving
 
 **Endpoint**:
