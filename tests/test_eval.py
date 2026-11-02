@@ -720,30 +720,72 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
         mark_baseline=True,
         judge="none",
     )
-    baseline = json.loads(
-        (results_dir / "baseline.json").read_text(encoding="utf-8")
-    )
+    baseline = json.loads((results_dir / "baseline.json").read_text(encoding="utf-8"))
     assert baseline["baseline"] is True
     assert baseline["mode"] == "dense" and baseline["config"] == "testcfg"
     assert baseline["top_k"] == 3
     assert baseline["models"] == {"llm": "fake-chat", "embeddings": "fake-embed"}
-    assert baseline["csv"] == str(results_dir / "testcfg_dense.csv").replace("\\", "/")
-    assert "\\" not in baseline["csv"]  # forward-slashed: the marker travels across OSes
-    assert Path(baseline["csv"]).is_file() and Path(baseline["summary"]).is_file()
-    assert baseline["metrics"]["questions"] == 3
     assert baseline["question_ids"] == ["fid_001", "fid_002", "fid_003"]
+
+    # the WHOLE artifact family (ticket 05): ledger, judge sidecar, report, both
+    # summary surfaces, manifest — every path forward-slashed so the marker
+    # travels across OSes; a `--judge none` round wrote no sidecar, so THAT one
+    # path is recorded without a file behind it yet
+    family = {
+        "csv": "testcfg_dense.csv",
+        "judge_csv": "testcfg_dense_judge.csv",
+        "report": "testcfg_dense_report.csv",
+        "summary": "testcfg_dense_summary.json",
+        "summary_csv": "testcfg_dense_summary.csv",
+        "manifest": "testcfg_dense_manifest.json",
+    }
+    for key, name in family.items():
+        assert baseline[key] == str(results_dir / name).replace("\\", "/")
+        assert "\\" not in baseline[key]  # the marker travels across OSes
+        if key != "judge_csv":
+            assert Path(baseline[key]).is_file()
+
+    # the metrics snapshot under the new suite's names: the deterministic block
+    # verbatim; the three judged metrics recorded with ABSENT means and zero
+    # counts — the judged names present, no judged values invented
+    metrics = baseline["metrics"]
+    summary = json.loads(
+        (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    for name, value in summary["overall"].items():
+        assert metrics[name] == value  # the deterministic block rides verbatim
+    for name in ("answer_precision", "answer_recall", "faithfulness"):
+        assert metrics[name] == {"mean": None, "ranked": 0, "na": 0}
+    marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
+    assert "context_recall" not in marker_text  # the retired judged names are gone
+    assert "context_precision" not in marker_text
 
 
 def test_run_eval_no_baseline_marker_without_the_flag(tmp_path):
     eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
     eval_module.run_eval(
         make_config(),
         eval_set_path=eval_set,
-        results_dir=tmp_path / "results" / "eval",
+        results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
         judge="none",
     )
-    assert not (tmp_path / "results" / "eval" / "baseline.json").exists()
+    assert not (results_dir / "baseline.json").exists()  # never written without the flag
+
+    # an old marker is SILENT EVIDENCE ONLY (ticket 05): a flagless rerun reads
+    # the old run's evidence and never re-marks or rewrites it
+    old_marker = results_dir / "baseline.json"
+    old_text = '{"baseline": true, "mode": "dense", "metrics": {"questions": 74}}'
+    old_marker.write_text(old_text, encoding="utf-8")
+    eval_module.run_eval(
+        make_config(),
+        eval_set_path=eval_set,
+        results_dir=results_dir,
+        answer=ScriptedAnswer(ANSWERS),
+        judge="none",
+    )
+    assert old_marker.read_text(encoding="utf-8") == old_text  # untouched, byte for byte
 
 
 def test_summary_renders_console_table_for_both_rate_families(tmp_path):
