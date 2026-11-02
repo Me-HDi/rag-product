@@ -71,6 +71,12 @@ zero judge calls, no judged artifacts. A judged daily-quota 429 stops the pass
 cleanly keeping every judged row (resumable); judged transport failures exit
 non-zero. `--mode` and `--judge` stay orthogonal
 (`--mode hybrid --judge both` answers and judges hybrid only).
+After each mode's passes the per-(config, mode) REPORT CSV
+(`<config>_<mode>_report.csv`) is REWRITTEN fresh from the append-only sources
+(`rag_core.reporting`: ledger + judge sidecar joined on (financebench_id, mode)
+— never a source of truth), its judged cells `n-a` wherever no judged row
+exists (`--judge none` rounds render deterministic-only), and the report path
+rides the run record beside the ledger/summary/manifests.
 `--mark-baseline` writes `results/eval/baseline.json`, the durable,
 self-describing pointer at THE official baseline-to-beat (the dense run); a
 later run supersedes the baseline by writing a new one.
@@ -94,7 +100,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rag_core import page_offset, prompts
+from rag_core import page_offset, prompts, reporting
 from rag_core.embeddings import TransportError
 from rag_core.eval_summary import (  # the summary surfaces (ticket 04)
     format_summary,
@@ -646,7 +652,10 @@ def run_eval(
     daily-quota 429 stops cleanly (the CLI exits 0); transport failures stop
     loudly. The judged passes run AFTER every answer pass (two answer passes
     then two judged passes for `--mode both`), and the baseline is marked last
-    when asked.
+    when asked. Every mode's derived report CSV rewrites fresh after its
+    passes (judged cells `n-a` where the mode's sidecar has no verdict — so a
+    `--judge none` round still writes the report deterministic-only), and the
+    report path rides the run record under `runs[i]["report"]`.
     """
     judged_wants = JUDGED_MODES.get(judge)
     if judged_wants is None:
@@ -709,6 +718,17 @@ def run_eval(
                     judge_factory=judge_factory,
                     now=now,
                 )
+    # The per-(config, mode) REPORT CSV rewrites fresh after each mode's passes
+    # within this invocation, joined from the append-only sources (ledger +
+    # judge sidecar) and recorded beside csv/summary: judged rounds carry their
+    # verdicts, `--judge none` and mid-staging rounds read `n-a` in the judged
+    # cells. Never a source of truth, never appended to (rag_core.reporting).
+    for outcome in outcomes:
+        outcome["report"] = str(
+            reporting.write_report(
+                results_dir, config_name=str(config.name), mode=str(outcome["mode"])
+            )
+        )
     if mark_baseline:
         primary = outcomes[0]
         summary_path = Path(primary["summary_path"])
