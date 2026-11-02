@@ -26,8 +26,10 @@ row's judged sidecar row exists, so the surface renders at every staging state:
 from __future__ import annotations
 
 import csv
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 NA = "n-a"  # a judged cell without a verdict yet (the sidecar's n-a, kept local)
 
@@ -130,3 +132,17 @@ def write_report(
         writer.writeheader()
         writer.writerows(rows)
     return path
+
+
+def write_json(path: Path | str, payload: Mapping[str, Any]) -> None:
+    """Write one JSON object to ``path``, creating its parent directory first.
+
+    Shared with the eval runner and the judged pass so the two artifact surfaces
+    (canonical summary JSON, judged summary JSON) never drift in encoding —
+    ticket 04's "one summary dict, both surfaces" rule holds here too.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )

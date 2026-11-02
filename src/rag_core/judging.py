@@ -110,6 +110,7 @@ os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 
 from openai import AsyncOpenAI
 
+from rag_core import reporting
 from rag_core.config import resolve_api_key
 from rag_core.embeddings import TransportError, should_retry
 from rag_core.eval_summary import format_summary, summary_csv_path, write_summary_csv
@@ -389,11 +390,16 @@ class JudgeEngine:
         context-gated)."""
         faithful = float("nan")
         if retrieved_contexts is not None:
-            faithful = await self.metrics["faithfulness"].ascore(
+            faithful_result = await self.metrics["faithfulness"].ascore(
                 user_input=user_input,
                 response=response,
                 retrieved_contexts=retrieved_contexts,
             )
+            try:
+                value = float(faithful_result.value)
+            except (TypeError, ValueError, AttributeError):
+                value = float("nan")
+            faithful = value if math.isfinite(value) else float("nan")
         precision = await self.metrics["answer_precision"].ascore(
             response=response, reference=reference
         )
@@ -402,7 +408,10 @@ class JudgeEngine:
         )
         verdicts: dict[str, float] = {"faithfulness": faithful}
         for name, result in (("answer_precision", precision), ("answer_recall", recall)):
-            value = float(result.value)
+            try:
+                value = float(result.value)
+            except (TypeError, ValueError, AttributeError):
+                value = float("nan")
             verdicts[name] = value if math.isfinite(value) else float("nan")
         return verdicts
 
@@ -648,9 +657,6 @@ def _now(now: Callable[[], datetime] | None = None) -> str:
     return stamp.isoformat(timespec="seconds")
 
 
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _stop_reason(error: BaseException) -> tuple[str, str]:
@@ -872,7 +878,8 @@ def run_judge(
                     record["judge_error_detail"] = detail
                     append_judge_row(
                         judge_path,
-                        _record_row(row, mode=mode, config_name=config_name, verdict=verdict),
+                        _record_row(row, mode=mode, config_name=config_name,
+                                    verdict=verdict or NA),
                     )
                     print(
                         f"[{position:>2}/{len(todo)}] {fid} | {row.get('type')} | "
@@ -911,7 +918,7 @@ def run_judge(
     # with the judged means and their coverage counts beside them.
     summary_csv = summary_csv_path(results_dir, config_name, mode)
     merged_summary = merge_with_summary(base_summary, judge_summary)
-    _write_json(summary_path, merged_summary)
+    reporting.write_json(summary_path, merged_summary)
     write_summary_csv(summary_csv, merged_summary)
     # the ONE summary table refreshed with judged columns — the separate judged
     # console block is dead (ticket 04)

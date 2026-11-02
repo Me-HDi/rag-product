@@ -542,9 +542,7 @@ def _now(now: Callable[[], datetime] | None = None) -> str:
     return stamp.isoformat(timespec="seconds")
 
 
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
 
 
 def write_manifest(
@@ -563,7 +561,7 @@ def write_manifest(
         data.update({key: existing[key] for key in existing if key != "runs"})
     runs.append(dict(record))
     data["runs"] = runs
-    _write_json(path, data)
+    reporting.write_json(path, data)
 
 
 def _artifact_path(results_dir: Path, name: str) -> str:
@@ -630,7 +628,7 @@ def write_baseline(
         ),
     }
     path = results_dir / BASELINE_FILE
-    _write_json(path, payload)
+    reporting.write_json(path, payload)
     return path
 
 
@@ -851,7 +849,7 @@ def _run_mode(
     rows = read_csv_rows(csv_path)
     summary = summarize(rows, config_name=str(config.name), mode=mode, top_k=top_k)
     summary_path = results_dir / f"{config.name}_{mode}_summary.json"
-    _write_json(summary_path, summary)
+    reporting.write_json(summary_path, summary)
     # the human summary CSV rides the SAME summary dict (ticket 04): both
     # summary surfaces never drift apart
     summary_csv = write_summary_csv(
