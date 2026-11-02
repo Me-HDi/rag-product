@@ -1,0 +1,33 @@
+# eval quota-window sample — 11 of the 74 eval-set Questions, shaped to keep one
+# full dense+hybrid round inside the 50-request/day free tier.
+# Request budget (per mode: one query embed + one chat per Question):
+#   11 Questions x 2 modes = ~44 confirmed requests (retries uninstrumented),
+#   leaving headroom under the 50/day window. Caveat: the day depends only on
+#   genuinely-new question texts (temp-0 embed cache hits are free), and any
+#   (financebench_id, mode) pair already scored in the config's CSV is skipped
+#   at zero cost — so point the run at a fresh config name for a fully fresh
+#   round, or rerun the same command to resume for free.
+# Type balance: the eval set holds 41 domain-relevant / 30 novel-generated /
+#   3 metrics-generated (only 3 are covered by the selected filings — the full
+#   pool's other metrics Questions all need a filing outside configs/docs_20.txt).
+#   An even 4/4/4 is therefore impossible; this is the even split of 11: 4/3/4.
+# Selection rule (deterministic, seed-stable — file order inside the eval set):
+#   pass 1 — each type's first Question whose Filing is unseen so far GLOBALLY,
+#     types taken in order domain-relevant, metrics-generated, novel-generated;
+#   pass 2 — fill each type's quota from file order.
+#   Result: 8 Filings across 8 companies; 4 single-gold-page and 3 multi-page
+#   Questions (financebench_id_00499 spans 3 gold pages); gold answers span
+#   scale words ($9068.00-shape), percent pairs, negatives (-0.02), whole-number
+#   golds and 3 no-number golds (n-a numeric path).
+# ids in ORDER below are the deterministic run order.
+financebench_id_00499
+financebench_id_00807
+financebench_id_01319
+financebench_id_00799
+financebench_id_03620
+financebench_id_10420
+financebench_id_04481
+financebench_id_00563
+financebench_id_01964
+financebench_id_00288
+financebench_id_00464
