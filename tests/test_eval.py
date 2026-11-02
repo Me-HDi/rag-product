@@ -436,11 +436,14 @@ class ScriptedAnswer:
 
 
 def run_dense(run, **kwargs) -> dict:
+    """One deterministic-only dense round: the judged rail defaults `both` since
+    ticket 02 — every deterministic-pass test pins `none` explicitly."""
     return eval_module.run_eval(
         make_config(),
         modes=("dense",),
         eval_set_path=run,
         results_dir=kwargs.pop("results_dir"),
+        judge="none",
         **kwargs,
     )
 
@@ -649,6 +652,7 @@ def test_run_eval_records_config_offset_and_summary_type_breakdown(tmp_path):
         eval_set_path=eval_set,
         results_dir=results_dir,
         answer=ScriptedAnswer(answers),
+        judge="none",
     )
     assert run["runs"][0]["gold_page_offset"] == 2  # consumed from config, not hardcoded
     rows = list(
@@ -671,6 +675,39 @@ def test_run_eval_records_config_offset_and_summary_type_breakdown(tmp_path):
     assert summary["overall"]["any_gold_page_hit"] == pytest.approx(1 / 3)
 
 
+def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(tmp_path):
+    """A deterministic-only round (ticket 02's none shape: the summary JSON
+    rewritten WITHOUT the `judge` key) writes the HUMAN summary CSV beside it
+    from the SAME dict — deterministic cells exact, judged cells absent-marked
+    (n-a means, 0 coverage counts), never rendered as zeroes."""
+    from rag_core import eval_summary
+
+    eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
+    outcome = run_dense(eval_set, results_dir=results_dir, answer=ScriptedAnswer(ANSWERS))
+
+    path = results_dir / "testcfg_dense_summary.csv"
+    assert outcome["runs"][0]["summary_csv"] == str(path)
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert list(rows[0]) == list(eval_summary.SUMMARY_COLUMNS)
+    assert [row["question_type"] for row in rows] == [
+        "domain-relevant",
+        "metrics-generated",
+        "novel-generated",
+        "overall",
+    ]
+    overall = rows[-1]
+    assert overall["n"] == "3"
+    assert overall["filing"] == "1.0000" and overall["any_pg"] == "1.0000"
+    assert overall["all_pg"] == "0.6667"
+    assert overall["page_mrr"] == "0.8333" and overall["page_mrr_ranked"] == "3"
+    for metric in ("answer_precision", "answer_recall", "faithfulness"):
+        assert overall[metric] == "n-a"
+        assert overall[f"{metric}_ranked"] == "0"
+    per_type = rows[0]
+    assert per_type["page_mrr"] == "0.5000" and per_type["page_mrr_ranked"] == "1"
+
+
 def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
     eval_set = tmp_eval_set(tmp_path)
     results_dir = tmp_path / "results" / "eval"
@@ -681,30 +718,74 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
         results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
         mark_baseline=True,
+        judge="none",
     )
-    baseline = json.loads(
-        (results_dir / "baseline.json").read_text(encoding="utf-8")
-    )
+    baseline = json.loads((results_dir / "baseline.json").read_text(encoding="utf-8"))
     assert baseline["baseline"] is True
     assert baseline["mode"] == "dense" and baseline["config"] == "testcfg"
     assert baseline["top_k"] == 3
     assert baseline["models"] == {"llm": "fake-chat", "embeddings": "fake-embed"}
-    assert baseline["csv"] == str(results_dir / "testcfg_dense.csv").replace("\\", "/")
-    assert "\\" not in baseline["csv"]  # forward-slashed: the marker travels across OSes
-    assert Path(baseline["csv"]).is_file() and Path(baseline["summary"]).is_file()
-    assert baseline["metrics"]["questions"] == 3
     assert baseline["question_ids"] == ["fid_001", "fid_002", "fid_003"]
+
+    # the WHOLE artifact family (ticket 05): ledger, judge sidecar, report, both
+    # summary surfaces, manifest — every path forward-slashed so the marker
+    # travels across OSes; a `--judge none` round wrote no sidecar, so THAT one
+    # path is recorded without a file behind it yet
+    family = {
+        "csv": "testcfg_dense.csv",
+        "judge_csv": "testcfg_dense_judge.csv",
+        "report": "testcfg_dense_report.csv",
+        "summary": "testcfg_dense_summary.json",
+        "summary_csv": "testcfg_dense_summary.csv",
+        "manifest": "testcfg_dense_manifest.json",
+    }
+    for key, name in family.items():
+        assert baseline[key] == str(results_dir / name).replace("\\", "/")
+        assert "\\" not in baseline[key]  # the marker travels across OSes
+        if key != "judge_csv":
+            assert Path(baseline[key]).is_file()
+
+    # the metrics snapshot under the new suite's names: the deterministic block
+    # verbatim; the three judged metrics recorded with ABSENT means and zero
+    # counts — the judged names present, no judged values invented
+    metrics = baseline["metrics"]
+    summary = json.loads(
+        (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    for name, value in summary["overall"].items():
+        assert metrics[name] == value  # the deterministic block rides verbatim
+    for name in ("answer_precision", "answer_recall", "faithfulness"):
+        assert metrics[name] == {"mean": None, "ranked": 0, "na": 0}
+    marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
+    assert "context_recall" not in marker_text  # the retired judged names are gone
+    assert "context_precision" not in marker_text
 
 
 def test_run_eval_no_baseline_marker_without_the_flag(tmp_path):
     eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
     eval_module.run_eval(
         make_config(),
         eval_set_path=eval_set,
-        results_dir=tmp_path / "results" / "eval",
+        results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
+        judge="none",
     )
-    assert not (tmp_path / "results" / "eval" / "baseline.json").exists()
+    assert not (results_dir / "baseline.json").exists()  # never written without the flag
+
+    # an old marker is SILENT EVIDENCE ONLY (ticket 05): a flagless rerun reads
+    # the old run's evidence and never re-marks or rewrites it
+    old_marker = results_dir / "baseline.json"
+    old_text = '{"baseline": true, "mode": "dense", "metrics": {"questions": 74}}'
+    old_marker.write_text(old_text, encoding="utf-8")
+    eval_module.run_eval(
+        make_config(),
+        eval_set_path=eval_set,
+        results_dir=results_dir,
+        answer=ScriptedAnswer(ANSWERS),
+        judge="none",
+    )
+    assert old_marker.read_text(encoding="utf-8") == old_text  # untouched, byte for byte
 
 
 def test_summary_renders_console_table_for_both_rate_families(tmp_path):
@@ -715,6 +796,7 @@ def test_summary_renders_console_table_for_both_rate_families(tmp_path):
         eval_set_path=eval_set,
         results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
+        judge="none",
     )
     rendered = eval_module.format_summary(
         json.loads((results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
@@ -735,6 +817,7 @@ def test_zero_source_insufficiency_scores_a_full_miss_row(tmp_path):
         eval_set_path=eval_set,
         results_dir=tmp_path / "results" / "eval",
         answer=ScriptedAnswer(answers),
+        judge="none",
     )
     assert run["runs"][0]["request_counts"]["chats"] == 2  # the zero-source row spent none
     rows = list(
@@ -748,6 +831,45 @@ def test_zero_source_insufficiency_scores_a_full_miss_row(tmp_path):
     assert miss["page_mrr"] == "" and miss["numeric_match"] == "n-a"
 
 
+def test_run_eval_default_judge_fails_loudly_without_a_judge_block(tmp_path):
+    """--judge both is the DEFAULT rail: a config without a usable
+    eval.judge_llm fails loudly at judged-engine construction — AFTER the
+    deterministic pass completed (the ledger keeps the answers; no judged row is
+    half-written), so fixing the config and rerunning resumes cleanly."""
+    eval_set = tmp_eval_set(tmp_path)
+    results_dir = tmp_path / "results" / "eval"
+    answers = ScriptedAnswer(ANSWERS)
+    with pytest.raises(ValueError, match="eval.judge_llm is not usable"):
+        eval_module.run_eval(
+            make_config(),
+            eval_set_path=eval_set,
+            results_dir=results_dir,
+            answer=answers,
+            retriever=object(),  # never reached: the judged engine build fails first
+        )
+    rows = list(csv.DictReader((results_dir / "testcfg_dense.csv").open(encoding="utf-8")))
+    assert [row["financebench_id"] for row in rows] == ["fid_001", "fid_002", "fid_003"]
+    assert answers.calls == 3  # the whole deterministic pass ran before the failure
+    assert not (results_dir / "testcfg_dense_judge.csv").exists()
+
+
+def test_run_eval_rejects_an_unknown_judge_choice_before_answering(tmp_path):
+    """The runner validates the judged-rail choice BEFORE any round work: an
+    illegal value answers nothing and writes nothing."""
+    eval_set = tmp_eval_set(tmp_path)
+    answers = ScriptedAnswer(ANSWERS)
+    with pytest.raises(ValueError, match="judge must be one of"):
+        eval_module.run_eval(
+            make_config(),
+            eval_set_path=eval_set,
+            results_dir=tmp_path / "results" / "eval",
+            answer=answers,
+            judge="ragas",
+        )
+    assert answers.calls == 0
+    assert not (tmp_path / "results" / "eval" / "testcfg_dense.csv").exists()
+
+
 # --- apps.eval: thin argv wiring over the seam ------------------------------
 
 
@@ -757,6 +879,7 @@ def test_eval_run_argv_defaults():
     args = build_parser().parse_args(["run"])
     assert args.config == "default"
     assert args.mode == "dense"
+    assert args.judge == "both"  # the judged rail is the round's default
     assert args.limit is None
     assert args.ids_file is None
     assert args.mark_baseline is False
@@ -819,10 +942,17 @@ def test_eval_run_delegates_to_run_eval_and_maps_exit_codes(tmp_path, monkeypatc
     assert seen["config"] == "alpha"
     assert seen["kwargs"]["modes"] == ("hybrid",)
     assert seen["kwargs"]["limit"] == 2
+    assert seen["kwargs"]["judge"] == "both"  # the judged rail rides the default
 
     # mode=both expands to the two baseline-comparable modes
     evalapp.main(["run", "--mode", "both"])
     assert seen["kwargs"]["modes"] == ("dense", "hybrid")
+
+    # --judge flows into the seam verbatim; --mode and --judge stay orthogonal
+    evalapp.main(["run", "--judge", "none", "--mode", "hybrid"])
+    assert seen["kwargs"]["judge"] == "none" and seen["kwargs"]["modes"] == ("hybrid",)
+    evalapp.main(["run", "--judge", "dense", "--mode", "both"])
+    assert seen["kwargs"]["judge"] == "dense" and seen["kwargs"]["modes"] == ("dense", "hybrid")
 
     # a transport error stop maps to a non-zero exit
     def failing_run_eval(config, **kwargs):

@@ -59,9 +59,37 @@ state (done vs remaining) printed and stored in the run manifest; transient
 backoff). Run metadata — resolved config name, model names, mode, top_k, date,
 the exact Question ids in play, and request-count lower bounds (retries are not
 instrumented) — travels in the run manifest and the summary file.
+The judged pass rides the runner as a BUILT-IN rail (`--judge
+none|dense|hybrid|both`, default `both`, replacing the old `--ragas` flag):
+after every answer pass, the modes BOTH selected by `--judge` AND answered run
+their judged pass (`rag_core.judging.run_judge`) — an append-only judge sidecar
+per (config, mode) resumed by (financebench_id, mode) exactly like the ledger;
+each pass's record (exact judge calls/retries, remaining ids on a stop, the
+sidecar path) lands in the per-(config, mode) judged manifest and on the run
+outcome's `runs[i]["judge"]`. `--judge none` is a deterministic-only round:
+zero judge calls, no judged artifacts. A judged daily-quota 429 stops the pass
+cleanly keeping every judged row (resumable); judged transport failures exit
+non-zero. `--mode` and `--judge` stay orthogonal
+(`--mode hybrid --judge both` answers and judges hybrid only).
+After each mode's passes the per-(config, mode) REPORT CSV
+(`<config>_<mode>_report.csv`) is REWRITTEN fresh from the append-only sources
+(`rag_core.reporting`: ledger + judge sidecar joined on (financebench_id, mode)
+— never a source of truth), its judged cells `n-a` wherever no judged row
+exists (`--judge none` rounds render deterministic-only), and the report path
+rides the run record beside the ledger/summary/manifests.
 `--mark-baseline` writes `results/eval/baseline.json`, the durable,
-self-describing pointer at THE official baseline-to-beat (the dense run); a
-later run supersedes the baseline by writing a new one.
+self-describing pointer at THE official baseline-to-beat (the dense run): the
+whole artifact family's paths (ledger, judge sidecar, report, both summary
+surfaces, manifest), the config, the models, the Question ids, and the metrics
+snapshot under the new suite's names; a later run supersedes the baseline by
+writing a new one, and without the flag an old marker is silent evidence only.
+
+The summary is ONE dict per (config, mode) (`summarize`) rendered three ways:
+the canonical summary JSON, the HUMAN summary CSV
+(`<config>_<mode>_summary.csv`, written by `rag_core.eval_summary` from the
+SAME dict), and the ONE console table whose column set matches the CSV —
+`--judge none` rounds render with the judged columns absent-but-marked, never
+as zeroes.
 """
 
 from __future__ import annotations
@@ -75,8 +103,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from rag_core import page_offset, prompts
+from rag_core import page_offset, prompts, reporting
 from rag_core.embeddings import TransportError
+from rag_core.eval_summary import (  # the summary surfaces (ticket 04)
+    JUDGED_METRICS,
+    format_summary,
+    summary_csv_path,
+    write_summary_csv,
+)
 from rag_core.pipeline import Answer
 from rag_core.pipeline import answer as pipeline_answer
 from rag_core.selection import EVAL_SET_PATH
@@ -85,6 +119,22 @@ DEFAULT_RESULTS_DIR = Path("results") / "eval"
 BASELINE_FILE = "baseline.json"
 DEFAULT_TOP_K = 8
 DEFAULT_ANSWER_LIMIT = 1
+
+# --- the judged rail: --judge none|dense|hybrid|both --------------------------
+
+JUDGE_CHOICES = ("none", "dense", "hybrid", "both")
+
+# The judged modes each --judge choice selects: none keeps the round
+# deterministic-only (zero judge calls, no judged artifacts); dense/hybrid
+# narrow the judged spend at one mode; both (the DEFAULT) judges every mode the
+# run answered. --mode and --judge stay orthogonal: a mode's judged pass runs
+# only when it was BOTH answered (in `modes`) and selected here.
+JUDGED_MODES: dict[str, tuple[str, ...]] = {
+    "none": (),
+    "dense": ("dense",),
+    "hybrid": ("hybrid",),
+    "both": ("dense", "hybrid"),
+}
 
 # --- numeric extraction -------------------------------------------------------
 
@@ -451,36 +501,6 @@ def summarize(
     }
 
 
-def format_summary(summary: Mapping[str, Any]) -> str:
-    """The console rendering of one run's summary (ASCII-safe)."""
-    header = (
-        f"== eval summary — config={summary['config']} | mode={summary['mode']} "
-        f"| top_k={summary['top_k']} | csv rows: {summary['rows']} =="
-    )
-    columns = (
-        f"{'question_type':<20} {'n':>3} {'filing':>8} {'any_pg':>8} {'all_pg':>8} "
-        f"{'page_mrr':>9} {'numeric':>8} {'numeric_na':>10}"
-    )
-    lines = [header, columns]
-
-    def render(block: Mapping[str, Any], name: str, suffix: str = "") -> str:
-        pct = lambda rate: "-" if rate is None else f"{rate * 100:.1f}%"  # noqa: E731
-        mrr = "-" if block["page_mrr"] is None else f"{block['page_mrr']:.4f}"
-        numeric = (
-            "-" if block["numeric_match"] is None else f"{block['numeric_match'] * 100:.1f}%"
-        )
-        return (
-            f"{name:<20} {block['questions']:>3} {pct(block['filing_hit']):>8} "
-            f"{pct(block['any_gold_page_hit']):>8} {pct(block['all_gold_pages_hit']):>8} "
-            f"{mrr:>9} {numeric:>8} {block['numeric_na']:>10}{suffix}"
-        )
-
-    for question_type, block in summary["by_question_type"].items():
-        lines.append(render(block, question_type))
-    lines.append(render(summary["overall"], "overall"))
-    return "\n".join(lines)
-
-
 # --- CSV file helpers (append-only + resumable) --------------------------------
 
 
@@ -522,9 +542,7 @@ def _now(now: Callable[[], datetime] | None = None) -> str:
     return stamp.isoformat(timespec="seconds")
 
 
-def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
 
 
 def write_manifest(
@@ -543,7 +561,7 @@ def write_manifest(
         data.update({key: existing[key] for key in existing if key != "runs"})
     runs.append(dict(record))
     data["runs"] = runs
-    _write_json(path, data)
+    reporting.write_json(path, data)
 
 
 def _artifact_path(results_dir: Path, name: str) -> str:
@@ -564,12 +582,21 @@ def write_baseline(
 ) -> Path:
     """Mark the named run's artifacts as THE official baseline-to-beat.
 
-    `results/eval/baseline.json` is durable and self-describing: the artifact
-    paths, the config name, the models, the Question ids and a metrics
-    snapshot at marking time. Later runs supersede it by writing a new
-    baseline.json (this module just makes the marker possible, never automatic).
+    `results/eval/baseline.json` is durable and self-describing: the WHOLE
+    artifact family's paths (the append-only ledger CSV, the judge sidecar, the
+    derived report, BOTH summary surfaces, and the run manifest — each forward-
+    slashed so the marker travels across OSes), the config name, the models,
+    the Question ids, and a metrics snapshot at marking time — the
+    deterministic overall block verbatim plus the three judged metrics each as
+    the summary's judged overall block records them (mean + ranked/na
+    coverage); a round that ran `--judge none` records the judged names with
+    ABSENT means and zero counts, never fake values. The naming conventions are
+    the artifact modules' own (`<config>_<mode>` family). Later runs supersede
+    it by writing a new baseline.json (this module just makes the marker
+    possible, never automatic).
     """
     results_dir = Path(results_dir)
+    judged_overall = (summary.get("judge") or {}).get("overall") or {}
     payload = {
         "baseline": True,
         "marked_at": _now(now),
@@ -578,17 +605,30 @@ def write_baseline(
         "top_k": top_k,
         "models": dict(models),
         "csv": _artifact_path(results_dir, f"{config_name}_{mode}.csv"),
+        "judge_csv": _artifact_path(results_dir, f"{config_name}_{mode}_judge.csv"),
+        "report": _artifact_path(results_dir, f"{config_name}_{mode}_report.csv"),
         "summary": _artifact_path(results_dir, f"{config_name}_{mode}_summary.json"),
+        "summary_csv": _artifact_path(results_dir, f"{config_name}_{mode}_summary.csv"),
         "manifest": _artifact_path(results_dir, f"{config_name}_{mode}_manifest.json"),
         "question_ids": list(question_ids),
-        "metrics": dict(summary.get("overall") or {}),
+        "metrics": {
+            **(summary.get("overall") or {}),
+            **{
+                metric: {
+                    "mean": (judged_overall.get(metric) or {}).get("mean"),
+                    "ranked": int((judged_overall.get(metric) or {}).get("ranked") or 0),
+                    "na": int((judged_overall.get(metric) or {}).get("na") or 0),
+                }
+                for metric in JUDGED_METRICS
+            },
+        },
         "note": (
             "official baseline-to-beat (spec user story 25); a later run "
             "supersedes it by writing a new baseline.json"
         ),
     }
     path = results_dir / BASELINE_FILE
-    _write_json(path, payload)
+    reporting.write_json(path, payload)
     return path
 
 
@@ -607,7 +647,7 @@ def run_eval(
     retriever: Any | None = None,
     mark_baseline: bool = False,
     now: Callable[[], datetime] | None = None,
-    ragas: bool = False,
+    judge: str = "both",
     judge_factory: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Run the eval set (or the selected ids) per mode; write artifacts; return outcomes.
@@ -623,14 +663,29 @@ def run_eval(
     once from config for the live path (one embedder, one cache) and injected
     into every call.
 
-    With `ragas=True` every mode's completed ledger extends with the three
-    judged ragas metrics (`rag_core.judging`, ticket 08): chunks replayed
-    offline from the embed cache, judged per row through the config's OWN
-    `eval.judge_llm` block, appended to a per-(config, mode) ragas sidecar CSV
-    keyed by (financebench_id, mode) — resumable the same way. The pass
-    record rides on each mode's run outcome under `ragas`; a daily-quota 429
-    there stops the judging cleanly (exit stays 0 per the CLI mapping).
+    The judged pass is the runner's BUILT-IN rail: `judge` selects which modes
+    get it (`none`|`dense`|`hybrid`|`both`, default `both` — the CLI's `--judge`
+    choices), each pass runs `rag_core.judging.run_judge` over that mode's
+    completed ledger (`faithfulness` rides contexts replayed offline from the
+    embed cache — a drifted replay reads it n-a — while `answer_precision` /
+    `answer_recall` judge the stored answer vs the gold answer with no
+    contexts). Judged rows append to the per-(config, mode) judge sidecar
+    resumed by `(financebench_id, mode)`; the judged pass record (exact
+    judge-call counts, remaining ids on a stop, the sidecar path) lands in the
+    judged manifest and on the run outcome under `runs[i]["judge"]`. A judged
+    daily-quota 429 stops cleanly (the CLI exits 0); transport failures stop
+    loudly. The judged passes run AFTER every answer pass (two answer passes
+    then two judged passes for `--mode both`), and the baseline is marked last
+    when asked. Every mode's derived report CSV rewrites fresh after its
+    passes (judged cells `n-a` where the mode's sidecar has no verdict — so a
+    `--judge none` round still writes the report deterministic-only), and the
+    report path rides the run record under `runs[i]["report"]`.
     """
+    judged_wants = JUDGED_MODES.get(judge)
+    if judged_wants is None:
+        raise ValueError(
+            f"judge must be one of {', '.join(JUDGE_CHOICES)}, got {judge!r}"
+        )
     questions = json.loads(Path(eval_set_path).read_text(encoding="utf-8"))
     ids, by_id = select_identities(questions, ids_file=ids_file, limit=limit)
     offset = int(config["gold_page_offset"])
@@ -669,6 +724,35 @@ def run_eval(
         )
         for mode in modes
     ]
+    if judged_wants:
+        # The judged rail per (answer pass → judged pass) mode order: every
+        # answer pass first (modes in `--mode` order), then each selected AND
+        # answered mode's judged pass — dense before hybrid — so a round's
+        # answering budget is spent before its judging budget.
+        from rag_core import judging
+
+        for mode, outcome in zip(modes, outcomes):
+            if mode in judged_wants:
+                outcome["judge"] = judging.run_judge(
+                    config,
+                    mode=mode,
+                    ids=ids,
+                    results_dir=results_dir,
+                    retriever=engine,
+                    judge_factory=judge_factory,
+                    now=now,
+                )
+    # The per-(config, mode) REPORT CSV rewrites fresh after each mode's passes
+    # within this invocation, joined from the append-only sources (ledger +
+    # judge sidecar) and recorded beside csv/summary: judged rounds carry their
+    # verdicts, `--judge none` and mid-staging rounds read `n-a` in the judged
+    # cells. Never a source of truth, never appended to (rag_core.reporting).
+    for outcome in outcomes:
+        outcome["report"] = str(
+            reporting.write_report(
+                results_dir, config_name=str(config.name), mode=str(outcome["mode"])
+            )
+        )
     if mark_baseline:
         primary = outcomes[0]
         summary_path = Path(primary["summary_path"])
@@ -682,19 +766,6 @@ def run_eval(
             question_ids=primary["ids_in_play"],
             now=now,
         )
-    if ragas:
-        from rag_core import judging
-
-        for mode, outcome in zip(modes, outcomes):
-            outcome["ragas"] = judging.run_ragas(
-                config,
-                mode=mode,
-                ids=ids,
-                results_dir=results_dir,
-                retriever=engine,
-                judge_factory=judge_factory,
-                now=now,
-            )
     return {
         "config": str(config.name),
         "models": models,
@@ -778,7 +849,12 @@ def _run_mode(
     rows = read_csv_rows(csv_path)
     summary = summarize(rows, config_name=str(config.name), mode=mode, top_k=top_k)
     summary_path = results_dir / f"{config.name}_{mode}_summary.json"
-    _write_json(summary_path, summary)
+    reporting.write_json(summary_path, summary)
+    # the human summary CSV rides the SAME summary dict (ticket 04): both
+    # summary surfaces never drift apart
+    summary_csv = write_summary_csv(
+        summary_csv_path(results_dir, str(config.name), mode), summary
+    )
     record = {
         "date": _now(now),
         "config": str(config.name),
@@ -803,6 +879,7 @@ def _run_mode(
         "remaining_ids": remaining,
         "csv": str(csv_path),
         "summary": str(summary_path),
+        "summary_csv": str(summary_csv),
     }
     manifest_path = results_dir / f"{config.name}_{mode}_manifest.json"
     write_manifest(

@@ -1,8 +1,0 @@
-﻿== eval run ÔÇö config=default | mode=dense | ids in play: 12 (previously scored: 12; to answer: 0) ==
-== eval summary ÔÇö config=default | mode=dense | top_k=8 | csv rows: 12 ==
-question_type          n   filing   any_pg   all_pg  page_mrr  numeric numeric_na
-domain-relevant        8   100.0%    50.0%    50.0%    0.4940    50.0%          4
-metrics-generated      1   100.0%   100.0%     0.0%    0.2500        -          1
-novel-generated        3   100.0%    33.3%    33.3%    0.1429        -          3
-overall               12   100.0%    50.0%    41.7%    0.3948    50.0%          8
-done ÔÇö 0 rows written, 12 skipped as already scored (key: financebench_id + mode).
