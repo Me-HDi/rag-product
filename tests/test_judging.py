@@ -659,7 +659,7 @@ def test_judge_from_config_serving_llm_stays_uncoupled():
 # --- the pass runner through the run_eval seam -----------------------------------
 
 
-def run_full(tmp_path, *, judge, retriever=None, answers=None):
+def run_full(tmp_path, *, judge, retriever=None, answers=None, mark_baseline=False):
     """run_eval with a canned base pass; the judged pass rides the built-in `both` default."""
     return eval_module.run_eval(
         judge_config(),
@@ -669,6 +669,7 @@ def run_full(tmp_path, *, judge, retriever=None, answers=None):
         answer=ScriptedAnswer(answers if answers is not None else ANSWERS),
         retriever=retriever if retriever is not None else base_retriever(),
         judge_factory=lambda config: judge,
+        mark_baseline=mark_baseline,
     )
 
 
@@ -791,6 +792,50 @@ def test_judged_console_prints_one_table_and_no_judged_block(tmp_path, capsys):
     assert "100.0%" in console  # recall column filled too
     # the deterministic table before the judged pass marked the judged columns
     assert console.count("prec") >= 3  # header + judged rows over both prints
+
+
+def test_mark_baseline_records_the_judged_suite_in_the_marker(tmp_path):
+    """--mark-baseline after a JUDGED round (ticket 05): baseline.json points at
+    the WHOLE new artifact family — the append-only ledger, the judge sidecar,
+    the derived report, BOTH summary surfaces, and the manifest — forward-slashed
+    so the marker travels across OSes, and snapshots the metrics under the new
+    suite's names: the deterministic overall block verbatim plus the three
+    judged metrics each as the summary's judged overall block records them
+    (mean + ranked/na coverage). No retired metric name rides the marker."""
+    run_full(tmp_path, judge=FakeJudge(), mark_baseline=True)
+
+    results = tmp_path / "results" / "eval"
+    baseline = json.loads((results / "baseline.json").read_text(encoding="utf-8"))
+    assert baseline["baseline"] is True
+    assert baseline["config"] == "testcfg" and baseline["mode"] == "dense"
+    assert baseline["top_k"] == 3
+    assert baseline["models"] == {"llm": "fake-chat", "embeddings": "fake-embed"}
+    assert baseline["question_ids"] == ["fid_001", "fid_002", "fid_003"]
+
+    family = {
+        "csv": "testcfg_dense.csv",
+        "judge_csv": "testcfg_dense_judge.csv",
+        "report": "testcfg_dense_report.csv",
+        "summary": "testcfg_dense_summary.json",
+        "summary_csv": "testcfg_dense_summary.csv",
+        "manifest": "testcfg_dense_manifest.json",
+    }
+    for key, name in family.items():
+        assert baseline[key] == str(results / name).replace("\\", "/")
+        assert "\\" not in baseline[key]  # the marker travels across OSes
+        assert Path(baseline[key]).is_file()  # every pointed artifact exists
+
+    metrics = baseline["metrics"]
+    summary = json.loads((results / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
+    for name, value in summary["overall"].items():
+        assert metrics[name] == value  # the deterministic block rides verbatim
+    assert metrics["faithfulness"] == {"mean": pytest.approx(0.8), "ranked": 3, "na": 0}
+    assert metrics["answer_precision"] == {"mean": pytest.approx(0.4), "ranked": 3, "na": 0}
+    assert metrics["answer_recall"] == {"mean": pytest.approx(1.0), "ranked": 3, "na": 0}
+    marker_text = (results / "baseline.json").read_text(encoding="utf-8")
+    assert "context_recall" not in marker_text  # the retired judged retrieval suite is gone
+    assert "context_precision" not in marker_text
+    assert "ragas" not in marker_text
 
 
 def test_run_judge_replays_topk_from_the_row_not_the_config(tmp_path):

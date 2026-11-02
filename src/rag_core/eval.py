@@ -78,8 +78,11 @@ After each mode's passes the per-(config, mode) REPORT CSV
 exists (`--judge none` rounds render deterministic-only), and the report path
 rides the run record beside the ledger/summary/manifests.
 `--mark-baseline` writes `results/eval/baseline.json`, the durable,
-self-describing pointer at THE official baseline-to-beat (the dense run); a
-later run supersedes the baseline by writing a new one.
+self-describing pointer at THE official baseline-to-beat (the dense run): the
+whole artifact family's paths (ledger, judge sidecar, report, both summary
+surfaces, manifest), the config, the models, the Question ids, and the metrics
+snapshot under the new suite's names; a later run supersedes the baseline by
+writing a new one, and without the flag an old marker is silent evidence only.
 
 The summary is ONE dict per (config, mode) (`summarize`) rendered three ways:
 the canonical summary JSON, the HUMAN summary CSV
@@ -103,6 +106,7 @@ from typing import Any
 from rag_core import page_offset, prompts, reporting
 from rag_core.embeddings import TransportError
 from rag_core.eval_summary import (  # the summary surfaces (ticket 04)
+    JUDGED_METRICS,
     format_summary,
     summary_csv_path,
     write_summary_csv,
@@ -580,12 +584,21 @@ def write_baseline(
 ) -> Path:
     """Mark the named run's artifacts as THE official baseline-to-beat.
 
-    `results/eval/baseline.json` is durable and self-describing: the artifact
-    paths, the config name, the models, the Question ids and a metrics
-    snapshot at marking time. Later runs supersede it by writing a new
-    baseline.json (this module just makes the marker possible, never automatic).
+    `results/eval/baseline.json` is durable and self-describing: the WHOLE
+    artifact family's paths (the append-only ledger CSV, the judge sidecar, the
+    derived report, BOTH summary surfaces, and the run manifest — each forward-
+    slashed so the marker travels across OSes), the config name, the models,
+    the Question ids, and a metrics snapshot at marking time — the
+    deterministic overall block verbatim plus the three judged metrics each as
+    the summary's judged overall block records them (mean + ranked/na
+    coverage); a round that ran `--judge none` records the judged names with
+    ABSENT means and zero counts, never fake values. The naming conventions are
+    the artifact modules' own (`<config>_<mode>` family). Later runs supersede
+    it by writing a new baseline.json (this module just makes the marker
+    possible, never automatic).
     """
     results_dir = Path(results_dir)
+    judged_overall = (summary.get("judge") or {}).get("overall") or {}
     payload = {
         "baseline": True,
         "marked_at": _now(now),
@@ -594,10 +607,23 @@ def write_baseline(
         "top_k": top_k,
         "models": dict(models),
         "csv": _artifact_path(results_dir, f"{config_name}_{mode}.csv"),
+        "judge_csv": _artifact_path(results_dir, f"{config_name}_{mode}_judge.csv"),
+        "report": _artifact_path(results_dir, f"{config_name}_{mode}_report.csv"),
         "summary": _artifact_path(results_dir, f"{config_name}_{mode}_summary.json"),
+        "summary_csv": _artifact_path(results_dir, f"{config_name}_{mode}_summary.csv"),
         "manifest": _artifact_path(results_dir, f"{config_name}_{mode}_manifest.json"),
         "question_ids": list(question_ids),
-        "metrics": dict(summary.get("overall") or {}),
+        "metrics": {
+            **(summary.get("overall") or {}),
+            **{
+                metric: {
+                    "mean": (judged_overall.get(metric) or {}).get("mean"),
+                    "ranked": int((judged_overall.get(metric) or {}).get("ranked") or 0),
+                    "na": int((judged_overall.get(metric) or {}).get("na") or 0),
+                }
+                for metric in JUDGED_METRICS
+            },
+        },
         "note": (
             "official baseline-to-beat (spec user story 25); a later run "
             "supersedes it by writing a new baseline.json"
