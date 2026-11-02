@@ -22,7 +22,7 @@ from instructor.v2.core.errors import InstructorRetryException
 from openai import AsyncOpenAI
 
 from rag_core import eval as eval_module
-from rag_core import judging, prompts
+from rag_core import judging, prompts, reporting
 from rag_core.config import Config
 from rag_core.embeddings import TransportError
 from rag_core.interfaces import Chunk
@@ -1256,3 +1256,291 @@ def test_eval_run_exit_code_maps_the_judged_stop_reasons(tmp_path, monkeypatch):
     assert eval_cli.run_run(args) == 1
     outcome["runs"][0].pop("judge")
     assert eval_cli.run_run(args) == 0  # a completed base run (no judged pass) stays 0
+
+
+# --- ticket 03: the per-question report CSV --------------------------------------
+
+
+def ledger_row(fid: str, *, mode: str = "dense", numeric: str = "true") -> dict[str, str]:
+    """A ledger-shaped row: the full base contract the report's details join from."""
+    return {
+        "financebench_id": fid,
+        "mode": mode,
+        "config": "testcfg",
+        "question": f"Q {fid}?",
+        "type": "domain-relevant",
+        "gold_doc": "DOC_A",
+        "gold_pages": "56",
+        "gold_served_pages": "57",
+        "retrieved_docs": "DOC_A",  # rides the ledger yet must NOT ride the report
+        "retrieved_pages": "DOC_A:57",
+        "filing_hit": "true",
+        "any_gold_page_hit": "true",
+        "all_gold_pages_hit": "true",
+        "page_mrr": "1.0000",
+        "insufficient": "false",
+        "answer": "The ratio is 0.69",
+        "gold_answer": "0.69 times",
+        "numeric_match": numeric,
+    }
+
+
+def judged_cells() -> tuple[str, ...]:
+    """The four sidecar-riding report cells: the three judged metrics + the replay."""
+    return judging.JUDGE_METRICS + ("context_replay",)
+
+
+def report_rows(tmp_path, mode: str = "dense") -> list[dict[str, str]]:
+    """The report CSV rows the runner wrote for the named mode."""
+    path = tmp_path / "results" / "eval" / f"testcfg_{mode}_report.csv"
+    return list(csv.DictReader(path.open(encoding="utf-8")))
+
+
+def test_report_columns_are_the_exact_contract_in_order():
+    assert reporting.REPORT_COLUMNS == (
+        "financebench_id",
+        "mode",
+        "config",
+        "question",
+        "type",
+        "gold_doc",
+        "gold_pages",
+        "gold_served_pages",
+        "retrieved_pages",
+        "filing_hit",
+        "any_gold_page_hit",
+        "all_gold_pages_hit",
+        "page_mrr",
+        "insufficient",
+        "answer",
+        "gold_answer",
+        "answer_precision",
+        "answer_recall",
+        "faithfulness",
+        "numeric_match",
+        "context_replay",
+    )
+    assert "retrieved_docs" not in reporting.REPORT_COLUMNS  # doc names ride in retrieved_pages
+
+
+def test_report_path_names_the_per_config_mode_report(tmp_path):
+    assert (
+        reporting.report_path(tmp_path, "testcfg", "dense")
+        == tmp_path / "testcfg_dense_report.csv"
+    )
+
+
+def test_join_renders_the_contract_and_drops_the_ledger_extras():
+    judged = {**empty_row("fid_001"), "answer_precision": "0.4000", "answer_recall": "1.0000"}
+    row = reporting.join_report_rows([ledger_row("fid_001")], [judged])[0]
+    assert list(row) == list(reporting.REPORT_COLUMNS)  # the header IS the contract
+    assert "retrieved_docs" not in row  # deliberately dropped from the derived surface
+    assert row["retrieved_pages"] == "DOC_A:57"  # rank order; doc names ride inside the pairs
+    # judged cells copy the sidecar verbatim...
+    assert row["faithfulness"] == judging.NA and row["context_replay"] == "exact"
+    assert row["answer_precision"] == "0.4000" and row["answer_recall"] == "1.0000"
+    # ...and every detail cell is the ledger row's own, verbatim
+    base = ledger_row("fid_001")
+    for column in reporting.REPORT_COLUMNS:
+        if column in judged_cells():
+            continue
+        assert row[column] == base[column]
+
+
+def test_join_reads_n_a_for_rows_without_a_judgment():
+    row = reporting.join_report_rows([ledger_row("fid_001")], [])[0]
+    for column in judged_cells():
+        assert row[column] == judging.NA
+    # the ledger's verdicts and details still render — readable mid-staging
+    assert row["numeric_match"] == "true"
+    assert row["question"] == "Q fid_001?" and row["answer"] == "The ratio is 0.69"
+
+
+def test_join_keys_on_financebench_id_and_mode():
+    """A judged row of ANOTHER mode (or id) never fills a ledger row with it."""
+    judged = {**empty_row("fid_001"), "mode": "hybrid", "answer_recall": "1.0000"}
+    dense = reporting.join_report_rows([ledger_row("fid_001")], [judged])[0]
+    assert dense["answer_recall"] == judging.NA  # the hybrid verdict stayed on its own key
+    rows = reporting.join_report_rows(
+        [ledger_row("fid_001"), ledger_row("fid_002")],
+        [{**empty_row("fid_001"), "faithfulness": "0.9000"}],
+    )
+    assert rows[0]["faithfulness"] == "0.9000"
+    assert rows[1]["faithfulness"] == judging.NA
+
+
+def test_write_report_derives_from_the_sources_and_rewrites_in_place(tmp_path):
+    results_dir = tmp_path / "results" / "eval"
+    ledger = results_dir / "testcfg_dense.csv"
+    sidecar = results_dir / "testcfg_dense_judge.csv"
+    eval_module.append_row(ledger, ledger_row("fid_001"))
+    eval_module.append_row(ledger, ledger_row("fid_002", numeric="n-a"))
+    judging.append_judge_row(
+        sidecar, {**empty_row("fid_001"), "answer_precision": "0.4000", "answer_recall": "1.0000"}
+    )
+    judging.append_judge_row(sidecar, empty_row("fid_002"))
+    path = reporting.write_report(results_dir, "testcfg", "dense")
+    assert path == results_dir / "testcfg_dense_report.csv"
+    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002"]  # ledger order
+    assert rows[0]["answer_recall"] == "1.0000" and rows[0]["faithfulness"] == judging.NA
+    assert rows[1]["context_replay"] == "exact" and rows[1]["answer_recall"] == judging.NA
+    assert rows[1]["numeric_match"] == "n-a"  # the ledger's own verdict verbatim
+
+    reporting.write_report(results_dir, "testcfg", "dense")  # the rerun
+    assert len(list(csv.DictReader(path.open(encoding="utf-8")))) == 2  # rewritten, never appended
+
+
+def test_run_eval_writes_the_report_in_contract_order_after_the_judged_pass(tmp_path):
+    outcome = run_full(tmp_path, judge=FakeJudge())
+    results = tmp_path / "results" / "eval"
+    path = results / "testcfg_dense_report.csv"
+    assert path.is_file()  # the same invocation wrote it
+    with path.open(encoding="utf-8", newline="") as source:
+        reader = csv.DictReader(source)
+        assert reader.fieldnames == list(reporting.REPORT_COLUMNS)  # a header IS the contract
+        rows = list(reader)
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+    first = rows[0]
+    assert (first["faithfulness"], first["answer_precision"], first["answer_recall"]) == (
+        "0.8000",
+        "0.4000",
+        "1.0000",
+    )
+    assert first["context_replay"] == "exact"
+    # detail columns ride the ledger verbatim; judged cells ride the sidecar
+    ledger = list(csv.DictReader((results / "testcfg_dense.csv").open(encoding="utf-8")))
+    for report_row, base_row in zip(rows, ledger):
+        for column in reporting.REPORT_COLUMNS:
+            if column in judged_cells():
+                continue
+            assert report_row[column] == base_row[column]
+    assert rows[2]["numeric_match"] == "n-a"  # fid_003's text-only gold verdict
+    assert outcome["runs"][0]["report"] == str(path)  # the path records beside csv/summary
+
+
+def test_run_eval_rerun_rewrites_the_report_and_never_touches_the_sources(tmp_path):
+    run_full(tmp_path, judge=FakeJudge())
+    path = tmp_path / "results" / "eval" / "testcfg_dense_report.csv"
+    tampered = list(csv.DictReader(path.open(encoding="utf-8")))
+    tampered[1]["faithfulness"] = "999.9"  # a stale scratch edit to the DERIVED file
+    with path.open("w", encoding="utf-8", newline="") as sink:
+        writer = csv.DictWriter(sink, fieldnames=reporting.REPORT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(tampered)
+
+    fresh = FakeJudge()
+    outcome = run_full(tmp_path, judge=fresh)
+    assert outcome["runs"][0]["rows_already_scored"] == 3  # the ledger: skipped, appended zero
+    assert outcome["runs"][0]["judge"]["rows_already_judged"] == 3  # the sidecar: skipped too
+    assert fresh.calls == 0  # nothing re-answered, nothing re-judged
+    rows = report_rows(tmp_path)
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]  # no dupes
+    assert rows[1]["faithfulness"] == "0.8000"  # rebuilt from the sources, tamper gone
+    assert len(list(csv.DictReader(
+        (tmp_path / "results" / "eval" / "testcfg_dense_judge.csv").open(encoding="utf-8")
+    ))) == 3  # the append-only sidecar never grew
+
+
+def test_run_eval_report_is_readable_mid_staging_at_a_judged_quota_stop(tmp_path):
+    """A daily-quota stop keeps the judged rows it completed; the rewritten report
+    fills those verdicts and reads n-a for every judgment still owed."""
+    inner = TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
+    outcome = run_full(tmp_path, judge=FakeJudge(error=_wrapped(inner), error_on_row=2))
+    rows = report_rows(tmp_path)
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+    assert rows[0]["answer_recall"] == "1.0000"  # judged before the stop: real verdicts
+    for unjudged in rows[1:]:
+        for column in judged_cells():
+            assert unjudged[column] == judging.NA
+        assert unjudged["numeric_match"]  # the deterministic details render regardless
+    assert outcome["runs"][0]["report"].endswith("testcfg_dense_report.csv")
+
+
+def test_run_eval_drift_row_report_shows_facts_with_na_faithfulness(tmp_path):
+    """The report inherits the sidecar's replay verdict: a drift row's judged
+    FACTUAL metrics render while faithfulness stays n-a (never stale text)."""
+    retriever = base_retriever()
+    retriever.chunks["Q fid_002?"] = chunks(
+        [("DOC_B", 13), ("DOC_OTHER", 99)]  # the ledger's DOC_OTHER:1 moved → drift
+    )
+    run_full(tmp_path, judge=FakeJudge(), retriever=retriever)
+    by_id = {r["financebench_id"]: r for r in report_rows(tmp_path)}
+    assert by_id["fid_002"]["context_replay"] == "drift"
+    assert by_id["fid_002"]["answer_precision"] == "0.4000"
+    assert by_id["fid_002"]["answer_recall"] == "1.0000"
+    assert by_id["fid_002"]["faithfulness"] == judging.NA
+    assert by_id["fid_001"]["context_replay"] == "exact"  # the healthy rows ride as judged
+
+
+def test_run_eval_insufficient_row_report_judged_cells_all_n_a(tmp_path):
+    """A refusal is "not exercised" in the final surface too: every judged cell
+    n-a, never a zero — while its ledger details (answer, insufficient) render."""
+    answers = dict(ANSWERS)
+    answers["Q fid_003?"] = canned_answer(
+        "Q fid_003?",
+        sources=[source(1, "DOC_C", 1)],
+        text=prompts.INSUFFICIENCY_STATEMENT,
+        insufficient=True,
+    )
+    run_full(tmp_path, judge=FakeJudge(), answers=answers)
+    refusal = {r["financebench_id"]: r for r in report_rows(tmp_path)}["fid_003"]
+    for column in judged_cells():
+        assert refusal[column] == judging.NA
+    assert refusal["insufficient"] == "true"
+    assert refusal["numeric_match"] == "n-a"
+
+
+def test_run_eval_judge_none_round_still_writes_the_report_all_na(tmp_path):
+    """--judge none: the report exists after the deterministic-only round with
+    every judged cell n-a — the derived surface never needs a judged sidecar."""
+    factory, made = judged_pass_journal([])
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense",),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=tmp_path / "results" / "eval",
+        answer=ScriptedAnswer(ANSWERS),
+        retriever=base_retriever(),
+        judge="none",
+        judge_factory=factory,
+    )
+    rows = report_rows(tmp_path)
+    assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+    for row in rows:
+        for column in judged_cells():
+            assert row[column] == judging.NA
+        assert row["page_mrr"] and row["answer"] and row["retrieved_pages"]
+        assert row["gold_served_pages"]  # the ledger's offset-mapped detail, joined
+    assert rows[0]["gold_served_pages"] == "57"  # fid_001's own mapped page, verbatim
+    assert made == []  # zero judge spend anywhere in the round
+    assert outcome["runs"][0]["report"] == str(
+        tmp_path / "results" / "eval" / "testcfg_dense_report.csv"
+    )
+
+
+def test_run_eval_mode_both_writes_one_report_per_config_and_mode(tmp_path):
+    """One committed report per (config, mode): dense and hybrid each get their
+    own file within the same invocation, joined from that mode's ledger + sidecar."""
+    events = []
+    factory, _made = judged_pass_journal(events)
+    results = tmp_path / "results" / "eval"
+    outcome = eval_module.run_eval(
+        judge_config(),
+        modes=("dense", "hybrid"),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=results,
+        answer=ModeAnswer(
+            {"dense": answers_for_mode("dense"), "hybrid": answers_for_mode("hybrid")},
+            events,
+        ),
+        retriever=base_retriever(),
+        judge_factory=factory,
+    )
+    assert [run["mode"] for run in outcome["runs"]] == ["dense", "hybrid"]
+    for mode in ("dense", "hybrid"):
+        rows = report_rows(tmp_path, mode=mode)
+        assert [r["financebench_id"] for r in rows] == ["fid_001", "fid_002", "fid_003"]
+        assert all(r["mode"] == mode and r["config"] == "testcfg" for r in rows)
+        assert rows[0]["faithfulness"] == "0.8000"  # that mode's OWN judged verdicts ride
+    assert outcome["runs"][1]["report"] == str(results / "testcfg_hybrid_report.csv")
