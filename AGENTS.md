@@ -14,6 +14,10 @@ Uses the five canonical default labels (needs-triage, needs-info, ready-for-agen
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
+### Coding standards
+
+Review-time judgement rules live in root `CODING_STANDARDS.md`; ruff and the pre-commit hook own the mechanical pass. Reach it when reviewing, and when a diff coins a canonical constant or a domain noun.
+
 ## Environment
 
 The local shell is PowerShell: target PowerShell, not Unix tools. Prefer the dedicated file tools (read, edit, grep); for one-off text transforms, write a temp `.py` file and run it with `uv run python`. Commits run the ruff lint gate (`E`, `F`, `I`) via pre-commit.
