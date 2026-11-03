@@ -14,5 +14,9 @@ Uses the five canonical default labels (needs-triage, needs-info, ready-for-agen
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
+## Environment
+
+The local shell is PowerShell: target PowerShell, not Unix tools. Prefer the dedicated file tools (read, edit, grep); for one-off text transforms, write a temp `.py` file and run it with `uv run python`. Commits run the ruff lint gate (`E`, `F`, `I`) via pre-commit.
+
 # Agent language
-Use clair, concise language with complete sentences to document the project and to answer the developer's questions. Explain advanced concepts when appropriate, the developer has medium proficiency in software/AI engineering.
+Use clear, concise language with complete sentences to document the project and to answer the developer's questions. Explain advanced concepts when appropriate, the developer has medium proficiency in software/AI engineering.

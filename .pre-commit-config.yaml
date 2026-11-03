@@ -1,0 +1,10 @@
+# The ruff gate wired at every commit (E, F, I; line-length 100 — pyproject.toml).
+# ruff-format is deliberately absent: the repo is not yet format-clean
+# (`uv run ruff format --check` still flags files); keep the hook lint-only until that changes.
+# Rev tracks the repo's ruff (`uv run ruff --version`); bump both together.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.1
+    hooks:
+      - id: ruff-check
+        args: [--fix]

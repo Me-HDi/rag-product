@@ -515,7 +515,7 @@ and the README section that documents it.
 
 ```bash
 uv sync                 # environment (Python >= 3.13)
-uv run pytest           # unit + seam suite: 392 tests, network-free, Qdrant-free
+uv run pytest           # unit + seam suite: 394 tests, network-free, Qdrant-free
 uv run ruff check       # lint (E, F, I; line length 100)
 ```
 
