@@ -22,7 +22,7 @@ from instructor.v2.core.errors import InstructorRetryException
 from openai import AsyncOpenAI
 
 from rag_core import eval as eval_module
-from rag_core import judging, prompts, reporting
+from rag_core import eval_summary, judging, prompts, reporting
 from rag_core.config import Config
 from rag_core.embeddings import TransportError
 from rag_core.interfaces import Chunk
@@ -446,7 +446,10 @@ def test_judge_sidecar_columns_are_the_exact_contract():
         "answer_recall",
         "context_replay",
     )
-    assert judging.JUDGE_METRICS == ("faithfulness", "answer_precision", "answer_recall")
+    # One owner per shape: judging imports the vocabulary from eval_summary
+    # (identity, not a twin), answer-first in the summary surfaces' order.
+    assert judging.JUDGED_METRICS == ("answer_precision", "answer_recall", "faithfulness")
+    assert judging.JUDGED_METRICS is eval_summary.JUDGED_METRICS
 
 
 def test_judge_artifact_paths_are_renamed_from_the_ragas_era():
@@ -723,7 +726,7 @@ def test_run_judge_judges_completed_rows_into_the_judge_sidecar(tmp_path):
     )
     assert manifest["resume_key"] == "(financebench_id, mode)"
     assert manifest["judge_model"] == "fake-judge"
-    assert manifest["metrics"] == list(judging.JUDGE_METRICS)
+    assert manifest["metrics"] == list(judging.JUDGED_METRICS)
     run_record = manifest["runs"][0]
     assert run_record["stop"]["reason"] == "completed"
     assert run_record["rows_judged"] == 3
@@ -1415,7 +1418,7 @@ def ledger_row(fid: str, *, mode: str = "dense", numeric: str = "true") -> dict[
 
 def judged_cells() -> tuple[str, ...]:
     """The four sidecar-riding report cells: the three judged metrics + the replay."""
-    return judging.JUDGE_METRICS + ("context_replay",)
+    return reporting.JUDGED_CELLS
 
 
 def report_rows(tmp_path, mode: str = "dense") -> list[dict[str, str]]:

@@ -113,7 +113,12 @@ from openai import AsyncOpenAI
 from rag_core import reporting
 from rag_core.config import resolve_api_key
 from rag_core.embeddings import TransportError, should_retry
-from rag_core.eval_summary import format_summary, summary_csv_path, write_summary_csv
+from rag_core.eval_summary import (
+    JUDGED_METRICS,
+    format_summary,
+    summary_csv_path,
+    write_summary_csv,
+)
 from rag_core.interfaces import Chunk
 
 DEFAULT_RETRIES = 3  # burst-429 + transient-upstream retry budget (ADR-0002)
@@ -136,8 +141,6 @@ JUDGE_COLUMNS = (
     "answer_recall",
     "context_replay",
 )
-
-JUDGE_METRICS = ("faithfulness", "answer_precision", "answer_recall")
 
 # The claim-decomposition granularity knobs the judge block MAY carry: both
 # FactualCorrectness instances honor them. Library vocabulary, checked at
@@ -594,7 +597,7 @@ def _judge_means(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     counted out AND up, so a small never masquerades as a rate.
     """
     block: dict[str, Any] = {}
-    for name in JUDGE_METRICS:
+    for name in JUDGED_METRICS:
         values: list[float] = []
         na = 0
         for row in rows:
@@ -943,7 +946,7 @@ def run_judge(
             "mode": mode,
             "judge_model": record.get("judge_model", ""),
             "resume_key": "(financebench_id, mode)",
-            "metrics": list(JUDGE_METRICS),
+            "metrics": list(JUDGED_METRICS),
         },
     )
     record["csv"] = str(judge_path)

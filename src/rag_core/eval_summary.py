@@ -57,6 +57,9 @@ SUMMARY_COLUMNS: tuple[str, ...] = (
     "faithfulness_ranked",
 )
 
+# The canonical judged metric vocabulary, answer-first: the order the summary
+# surfaces (CSV columns, console, JSON) carry. One owner (see CODING_STANDARDS.md,
+# "One owner per shape") — importers must not restate it.
 JUDGED_METRICS = ("answer_precision", "answer_recall", "faithfulness")
 
 

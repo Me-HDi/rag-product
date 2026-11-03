@@ -4,7 +4,7 @@ The standards axis of a code review treats this file as its reference: a review 
 
 ## One owner per shape
 
-Constants carrying a contract — a metric tuple, a stop-reason vocabulary, an artifact-path convention, a writer — get built in exactly one module; every other module imports and never restates. Two owners drift, and one of them lies. Retired precedent: the `_write_json` twins in `eval.py` and `judging.py`, collapsed into `reporting.write_json`. Live case: `JUDGE_METRICS` (`judging.py`) and `JUDGED_METRICS` (`eval_summary.py`) hold the same judged metric tuple in different order under different names — one must import the other. Check: for every constant a diff introduces, search the tree for a near-twin that restates it instead of importing.
+Constants carrying a contract — a metric tuple, a stop-reason vocabulary, an artifact-path convention, a writer — get built in exactly one module; every other module imports and never restates. Two owners drift, and one of them lies. Retired precedents: the `_write_json` twins in `eval.py` and `judging.py`, collapsed into `reporting.write_json`; and `JUDGE_METRICS` (`judging.py`) vs `JUDGED_METRICS` (`eval_summary.py`), the same judged metric tuple in different order under different names, now one tuple in `eval_summary.py` that `judging.py` imports. Check: for every constant a diff introduces, search the tree for a near-twin that restates it instead of importing.
 
 ## Append-only sources; derived artifacts rebuild
 
