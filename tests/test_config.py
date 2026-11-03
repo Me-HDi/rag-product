@@ -83,7 +83,7 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     assert isinstance(serving["api_key"], str) and serving["api_key"]  # secrets carry the key
     judge = config["eval"]["judge_llm"]  # ticket 08's block, wired into config now
     assert judge["base_url"] == "https://ollama.com/v1"
-    assert judge["model"] == "beam"  # the live free judge (ticket 08 smoke, later pinned to Ollama Cloud)
+    assert judge["model"] == "beam"  # the live free judge (pinned to Ollama Cloud)
     assert isinstance(judge["api_key"], str) and judge["api_key"]
     reranker_block = config["reranker"]  # implemented but OFF by default
     assert reranker_block["base_url"] == "http://localhost:8081"  # local TEI position
