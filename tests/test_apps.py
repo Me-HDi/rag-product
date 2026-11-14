@@ -85,7 +85,7 @@ def test_worker_ingest_run_is_logged_and_idempotent_offline(
         lambda name, **_: _replace(unit_parsed_filing, name),
     )
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
 
     worker.run_ingest(
@@ -136,7 +136,7 @@ def test_worker_ingest_run_with_limit_never_prunes_or_publishes(
         lambda name, **_: _replace(unit_parsed_filing, name),
     )
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
 
     worker.run_ingest(
@@ -190,7 +190,7 @@ def test_worker_ingest_sizes_the_collection_from_config_dimensions(
         worker.parsing, "parse_filing", lambda name, **_: _replace(unit_parsed_filing, name)
     )
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
 
     worker.run_ingest(
@@ -329,7 +329,7 @@ def test_worker_parse_run_limits_the_playlist_to_its_first_n_filings(
 
     monkeypatch.setattr(worker.parsing, "parse_filing", fake_parse_filing)
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
     monkeypatch.setattr(
         worker.parsing, "pdf_path", lambda doc_name, *, data_dir=None: tmp_path / f"{doc_name}.pdf"
@@ -376,7 +376,7 @@ def test_worker_parse_run_prefers_the_pinned_sample_filing(
 
     monkeypatch.setattr(worker.parsing, "parse_filing", fake_parse_filing)
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
     monkeypatch.setattr(
         worker.parsing, "pdf_path", lambda doc_name, *, data_dir=None: tmp_path / f"{doc_name}.pdf"
@@ -459,7 +459,7 @@ def test_worker_parse_run_logs_fetch_and_chunk_stages(tmp_path, monkeypatch, uni
     # real build_chunks runs its own chunk stage log; the tokenizer stands in offline
     monkeypatch.setattr(worker.parsing, "parse_filing", fake_parse_filing)
     monkeypatch.setattr(
-        worker.chunking, "resolve_embedding_tokenizer", lambda _model: WordTokenizer()
+        worker.chunking, "resolve_embedding_tokenizer", lambda _spec, **_kwargs: WordTokenizer()
     )
     # the sample dump takes identity straight from file+docling; stand in for both
     def fake_pdf_path(doc_name, *, data_dir=None):

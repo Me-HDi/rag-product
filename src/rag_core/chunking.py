@@ -12,7 +12,8 @@ and runs):
   chunk_hash, so a store key for (filing, chunk) is derivable without any store.
 
 Chunk text must be assembled exclusively by `assemble_chunk_text` — the single
-enrichment point (future contextual headers plug in there; none are prepended yet).
+enrichment point where the contextual header (doc_name + headings path) is
+prepended ahead of the chunker's own text.
 """
 
 from __future__ import annotations
@@ -39,7 +40,9 @@ DOC_ID_NAMESPACE = uuid.UUID("7567881f-c688-4298-ac68-6e2729bd4217")
 
 # Docling's default token budget per chunk (its default tokenizer runs the same 512).
 # The ACTIVE embedding model supplies the tokenizer; its own context is a retrieval
-# granularity concern, not a chunking one.
+# granularity concern, not a chunking one. Config-overridable as
+# `embeddings.chunk_max_tokens` (base.yaml default = this constant); the constant is
+# also the fallback the callers resolve against when config carries nothing.
 CHUNK_MAX_TOKENS = 512
 
 # Tiktoken registry names the resolver dispatches to docling-core's
@@ -110,15 +113,28 @@ def assemble_chunk_text(
 ) -> str:
     """THE single enrichment point: every chunk text that enters a payload is built here.
 
-    Milestone-1 baseline text is the Docling-serialized chunk text verbatim — the
-    contextual-header feature is explicitly not built yet (spec Out of Scope) and will
-    prepend right here, over these same three identity inputs, changing nothing else.
-    `build_chunks` is the package's only caller (structurally guarded by a test).
+    The payload text is the contextual header — the filing's doc_name and its
+    headings path joined with " > " onto one line — then a blank line, then the
+    Docling-serialized chunk text. The header grounds both retrieval and answering
+    in WHERE the chunk sits (embeddings and numbered prompt sources both see it);
+    an empty header (no doc_name and no headings) leaves the chunker's text
+    verbatim. The header is prepended AFTER the chunker budgeted tokens, so a
+    chunk's payload text runs a few tokens over the chunker's own budget — the
+    header is a doc_name plus a headings path, tens of tokens at most against the
+    configured chunk budget. `build_chunks` is the package's only caller
+    (structurally guarded by a test).
     """
-    return text
+    context_line = " > ".join(part for part in (doc_name, *section_path) if part)
+    if not context_line:
+        return text
+    return f"{context_line}\n\n{text}"
 
 
-def resolve_embedding_tokenizer(embedding_tokenizer: str | BaseTokenizer) -> BaseTokenizer:
+def resolve_embedding_tokenizer(
+    embedding_tokenizer: str | BaseTokenizer,
+    *,
+    max_tokens: int = CHUNK_MAX_TOKENS,
+) -> BaseTokenizer:
     """The chunker's tokenizer: the ACTIVE embedding model's (config-named spec).
 
     Three shapes, resolved once each:
@@ -128,12 +144,15 @@ def resolve_embedding_tokenizer(embedding_tokenizer: str | BaseTokenizer) -> Bas
     - anything else is an HF hub tokenizer id (e.g. `BAAI/bge-m3`) -> downloads
       into the local HF cache on first resolution (expected and allowed to take
       a while; afterwards it resolves from that cache).
+
+    `max_tokens` is the per-chunk token budget the tokenizer carries
+    (`embeddings.chunk_max_tokens` in config; defaults to CHUNK_MAX_TOKENS).
     """
     if isinstance(embedding_tokenizer, BaseTokenizer):
         return embedding_tokenizer
     if is_tiktoken_encoding(embedding_tokenizer):
-        return tiktoken_tokenizer(embedding_tokenizer, CHUNK_MAX_TOKENS)
-    return HuggingFaceTokenizer.from_pretrained(embedding_tokenizer, max_tokens=CHUNK_MAX_TOKENS)
+        return tiktoken_tokenizer(embedding_tokenizer, max_tokens)
+    return HuggingFaceTokenizer.from_pretrained(embedding_tokenizer, max_tokens=max_tokens)
 
 
 def hf_hub_cache_dir() -> Path | None:
@@ -163,6 +182,7 @@ def build_chunks(
     parsed_filing: ParsedFiling,
     *,
     embedding_tokenizer: str | BaseTokenizer,
+    chunk_max_tokens: int = CHUNK_MAX_TOKENS,
 ) -> list[Chunk]:
     """Chunk a parsed Filing with Docling's HybridChunker into full-payload Chunks.
 
@@ -170,11 +190,16 @@ def build_chunks(
     doc_name, served page (1-indexed, from Docling provenance through `served_page`),
     section_path (the Docling headings path of the chunk, list[str]), chunk_hash
     (content identity over doc_name + section_path + text), and text (built only by
-    `assemble_chunk_text`). The token budget of the chunker is CHUNK_MAX_TOKENS.
+    `assemble_chunk_text`). The token budget of the chunker is `chunk_max_tokens`
+    (config `embeddings.chunk_max_tokens`; defaults to CHUNK_MAX_TOKENS).
     """
     started = time.perf_counter()
     doc_id_value = doc_id(parsed_filing.doc_name)
-    chunker = HybridChunker(tokenizer=resolve_embedding_tokenizer(embedding_tokenizer))
+    chunker = HybridChunker(
+        tokenizer=resolve_embedding_tokenizer(
+            embedding_tokenizer, max_tokens=chunk_max_tokens
+        )
+    )
 
     chunks: list[Chunk] = []
     for docling_chunk in chunker.chunk(parsed_filing.document):
@@ -209,6 +234,7 @@ def build_chunks(
         doc_name=parsed_filing.doc_name,
         chunks=len(chunks),
         tokenizer=get_tokenizer_name(embedding_tokenizer),
+        max_tokens=chunk_max_tokens,
     )
     return chunks
 

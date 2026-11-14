@@ -30,6 +30,9 @@ embeddings:
   # packaging). Chunk token counts only set chunk SIZE, and every chunk stays far
   # under the model's 4096-token validated input limit.
   tokenizer: nvidia/Nemotron-3-Embed-1B-BF16
+  chunk_max_tokens: 1024 # the chunker's per-chunk token budget (base default: 512).
+  # Chunks stay far under the model's 4096-token validated input limit; changing it
+  # changes chunk SIZE, so a re-ingest (re-chunk) is what applies it.
   # Persistent dense-vector cache over the transport: re-running ingest (partial
   # progress, the idempotency rerun, a crash mid-corpus) replays stored vectors
   # instead of re-billing a rate-limited provider. Keyed by model id + text so a
@@ -70,9 +73,9 @@ eval:
   #     judge-error; 3 rows parked n-a). max_tokens raised to 8192 so the JSON
   #     fits after the trace; probe ONE parked row before spending a window
   #     (if the judge 400s on max_tokens=8192, revert to 4096 for the pass).
-    base_url: https://ollama.com/v1 
-    model: beam
+    base_url: https://api.groq.com/openai/v1
+    model: qwen/qwen3.8-27b
     temperature: 0
     retries: 3
-    timeout: 90
+    timeout: 60
     max_tokens: 8192 # ragas's 1024 default truncates the judge's structured JSON (ticket 08); raised 4096->8192 (28 Oct): cohere REASONS on large prompts and the whole 4096 cap went to its reasoning trace (finish_reason='length', content=None) - the JSON needs headroom after that trace

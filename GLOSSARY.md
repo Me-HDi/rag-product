@@ -14,7 +14,7 @@ _Avoid_: document, PDF (when talking about the notion, not the artifact type), f
 The canonical string identifier of a filing; it is exactly the upstream file stem (`<doc_name>.pdf`). Appears as-is in question metadata, chunk payloads, and the doc-selection list.
 
 **Chunk**:
-The unit of retrieval produced by parsing and chunking a filing; carries doc_id, doc_name, page, section_path, chunk_hash, and text.
+The unit of retrieval produced by parsing and chunking a filing; carries doc_id, doc_name, page, section_path, chunk_hash, and text. Payload text carries the contextual header — doc_name and headings path on one ` > ` line, a blank line, then the chunker's text (ADR-0005).
 
 **chunk_hash**:
 The content identity of a chunk; same chunk_hash means the same chunk regardless of when it was (re)built.

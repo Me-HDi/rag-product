@@ -22,6 +22,11 @@ from tests.unit_filing import (
 DOC_ID_NAMESPACE = uuid.UUID("7567881f-c688-4298-ac68-6e2729bd4217")
 
 
+def payload_text(page: int) -> str:
+    """The fixture's expected payload text for one page: header line, blank line, body."""
+    return f"{UNIT_DOC_NAME} > {SECTION_PATHS[page][0]}\n\n{PAGE_TEXT[page]}"
+
+
 def test_doc_id_is_a_stable_uuid5_of_the_doc_name():
     """doc_id: uuid5 of the doc_name under the documented namespace — not the name text."""
     first = doc_id("AMD_2022_10K")
@@ -74,7 +79,7 @@ def test_point_id_is_uuid5_over_doc_id_and_chunk_hash_and_is_stable():
 def test_build_chunks_produces_one_chunk_per_known_text_item(unit_parsed_filing):
     chunks = build_chunks(unit_parsed_filing, embedding_tokenizer=WordTokenizer())
 
-    assert [chunk.text for chunk in chunks] == list(PAGE_TEXT.values())
+    assert [chunk.text for chunk in chunks] == [payload_text(page) for page in PAGE_TEXT]
 
 
 def test_every_chunk_carries_the_full_six_field_payload_contract(unit_parsed_filing):
@@ -84,7 +89,7 @@ def test_every_chunk_carries_the_full_six_field_payload_contract(unit_parsed_fil
         assert chunk.doc_name == UNIT_DOC_NAME  # doc_name
         assert chunk.doc_id == doc_id(UNIT_DOC_NAME)  # doc_id
         assert chunk.section_path in SECTION_PATHS.values()  # section_path, list[str]
-        assert chunk.text == PAGE_TEXT[chunk.page]  # text
+        assert chunk.text == payload_text(chunk.page)  # text: header + the chunker's text
         assert chunk.chunk_hash == chunk_hash(  # chunk_hash: over the payload identity
             UNIT_DOC_NAME, chunk.section_path, chunk.text
         )
@@ -159,11 +164,16 @@ def test_assemble_chunk_text_is_deterministic_across_two_chunk_paths():
         payload_path.text, doc_name=UNIT_DOC_NAME, section_path=["Balance Sheet"]
     )
 
-    assert first == second == PAGE_TEXT[1]
+    assert first == second == payload_text(1)
     assert (
         assemble_chunk_text(PAGE_TEXT[1], doc_name=UNIT_DOC_NAME, section_path=["Balance Sheet"])
         == first
     )
+
+
+def test_assemble_chunk_text_without_header_parts_returns_the_text_verbatim():
+    """No doc_name and no headings: nothing to ground, the chunker's text stands alone."""
+    assert assemble_chunk_text("body text") == "body text"
 
 
 def test_build_chunks_text_is_exactly_the_single_builders_output(unit_parsed_filing):

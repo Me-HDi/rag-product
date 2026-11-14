@@ -209,6 +209,11 @@ def tokenizer_spec(config) -> str:
     return str(block.get("tokenizer") or block["model"])
 
 
+def chunk_max_tokens(config) -> int:
+    """The chunker's per-chunk token budget, from config (`embeddings.chunk_max_tokens`)."""
+    return int(config["embeddings"].get("chunk_max_tokens") or chunking.CHUNK_MAX_TOKENS)
+
+
 def run_ingest(args: argparse.Namespace) -> int:
     """fetch → parse (cache) → chunk → embed → upsert → (full: prune + alias publish)."""
     INGEST_RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -268,6 +273,7 @@ def run_ingest(args: argparse.Namespace) -> int:
         full_list=args.limit is None,
         prune_stale=bool(args.prune),
         chunk_tokenizer=tokenizer_spec(config),
+        chunk_max_tokens=chunk_max_tokens(config),
         upsert_batch_size=int(store_block.get("upsert_batch_size") or 64),
         sparse_idf=bool((config["embeddings"].get("sparse") or {}).get("requires_idf", True)),
         parse_config=config.get("parsing"),
@@ -383,6 +389,7 @@ def run_parse(args: argparse.Namespace) -> int:
     )
 
     chunk_tokenizer = tokenizer_spec(config)
+    chunk_budget = chunk_max_tokens(config)
     rows: list[dict] = []
     sample_parsed: parsing.ParsedFiling | None = None
     sample_chunks: list | None = None
@@ -394,7 +401,9 @@ def run_parse(args: argparse.Namespace) -> int:
         except Exception as error:  # one flaky Filing must not kill the playlist
             log_stage("parse", 0.0, doc_name=doc_name, error=f"{type(error).__name__}: {error}")
             continue
-        chunks = chunking.build_chunks(parsed, embedding_tokenizer=chunk_tokenizer)
+        chunks = chunking.build_chunks(
+            parsed, embedding_tokenizer=chunk_tokenizer, chunk_max_tokens=chunk_budget
+        )
         rows.append(filing_row(parsed, chunks))
         if sample_parsed is None or doc_name == SAMPLE_DOC_NAME:
             # the designed sample wins once its Filing parses (see SAMPLE_DOC_NAME); a

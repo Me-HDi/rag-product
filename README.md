@@ -199,6 +199,7 @@ moved embeddings from the local-TEI anchor (base pose) to the hosted free route.
 | `retries` | `5` | 429 + transient-5xx backoff attempts (free tier rate-limits). |
 | `cache_path` | `null` → `data/embed_cache.jsonl` | Persistent dense-vector cache over the transport: ingest replays stored vectors instead of re-billing (keyed by model id + text; see Data lifecycle). |
 | `tokenizer` | `null` → `nvidia/Nemotron-3-Embed-1B-BF16` | The chunker's tokenizer spec; null = the embedding model name. Chunk token counts only set chunk SIZE. |
+| `chunk_max_tokens` | `512` → `1024` | The chunker's per-chunk token budget (the HybridChunker's `max_tokens`). Chunk token counts only set chunk SIZE — changing it applies on the next re-ingest; chunks stay far under the active model's 4096-token input limit. |
 | `sparse.model` | `Qdrant/bm25` | Client-side BM25 via FastEmbed (hosted endpoints serve no sparse route). |
 | `sparse.requires_idf` | `true` | Create the sparse index WITH the IDF modifier (BM25 scores expect it). |
 

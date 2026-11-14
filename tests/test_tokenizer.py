@@ -56,6 +56,25 @@ def test_tokenizer_spec_dispatches_tiktoken_names_to_the_openai_tokenizer(monkey
     assert sent == {"encoding_name": "cl100k_base", "max_tokens": chunking.CHUNK_MAX_TOKENS}
 
 
+def test_tokenizer_spec_takes_the_configured_chunk_max_tokens_budget(monkeypatch):
+    """`embeddings.chunk_max_tokens` (config) overrides the CHUNK_MAX_TOKENS default."""
+    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
+
+    stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=1024)
+    sent = {}
+
+    def fake_builder(encoding_name: str, max_tokens: int):
+        sent.update(encoding_name=encoding_name, max_tokens=max_tokens)
+        return stands_in
+
+    monkeypatch.setattr(chunking, "tiktoken_tokenizer", fake_builder)
+
+    resolved = resolve_embedding_tokenizer("cl100k_base", max_tokens=1024)
+
+    assert resolved is stands_in
+    assert sent == {"encoding_name": "cl100k_base", "max_tokens": 1024}
+
+
 def test_tokenizer_spec_passes_base_tokenizers_through_unchanged():
     """Prepared tokenizer objects (offline tests) never touch a registry at all."""
     from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
@@ -78,8 +97,8 @@ def test_build_chunks_smoketests_the_real_embedding_tokenizer(unit_parsed_filing
     chunks = build_chunks(unit_parsed_filing, embedding_tokenizer=tokenizer)
 
     assert [chunk.text for chunk in chunks] == [  # actual token-budgeted chunking ran
-        "Cash and cash equivalents were 689 million dollars.",
-        "Net sales were 34000 million dollars.",
+        "UNIT_2023_10K > Balance Sheet\n\nCash and cash equivalents were 689 million dollars.",
+        "UNIT_2023_10K > Income Statement\n\nNet sales were 34000 million dollars.",
     ]
     assert all(1 <= chunk.page <= 2 for chunk in chunks)
     assert all(chunk.chunk_hash for chunk in chunks)

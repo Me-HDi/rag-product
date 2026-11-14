@@ -307,6 +307,7 @@ def ingest_playlist(
     full_list: bool,
     prune_stale: bool = False,
     chunk_tokenizer: str | Any | None = None,
+    chunk_max_tokens: int = chunking.CHUNK_MAX_TOKENS,
     upsert_batch_size: int = DEFAULT_UPSERT_BATCH_SIZE,
     sparse_idf: bool = True,
     alias: str = DOCS_ACTIVE_ALIAS,
@@ -317,7 +318,8 @@ def ingest_playlist(
 
     Stages: parse (the parse cache absorbs repeats; one failing Filing is a
     report, not a stop) → chunk (tokens budgeted against `chunk_tokenizer`,
-    defaulting to the embedding model name) → embed dense + sparse → upsert
+    defaulting to the embedding model name, at the `chunk_max_tokens` per-chunk
+    budget) → embed dense + sparse → upsert
     (deterministic point ids make a re-run an overwrite). A FULL, failure-free
     run then prunes points off the doc-selection list and publishes
     `docs_active` onto the collection; a limited (`--limit N`) run does
@@ -342,7 +344,9 @@ def ingest_playlist(
             parsed = parse_filing(doc_name, parsing_config=parse_config)
             parsed_filings.append((doc_name, parsed))
             chunks_by_doc[doc_name] = chunking.build_chunks(
-                parsed, embedding_tokenizer=chunk_tokenizer
+                parsed,
+                embedding_tokenizer=chunk_tokenizer,
+                chunk_max_tokens=chunk_max_tokens,
             )
         except Exception as error:  # one flaky Filing is a report, not a stop
             log_stage("parse", 0.0, doc_name=doc_name, error=f"{type(error).__name__}: {error}")
