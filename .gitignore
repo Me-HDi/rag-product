@@ -1,6 +1,10 @@
 .obsidian/
 out.txt
 replay_chunks_per_question.py
+results/ingest
+results/page-offset
+results/ask
+results/parse-chunk
 # Python-generated files
 __pycache__/
 *.py[oc]
