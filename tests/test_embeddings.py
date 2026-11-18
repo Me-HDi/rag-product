@@ -68,6 +68,45 @@ class TestDenseEndpointEmbeddings:
 
         assert transport.calls[0][0] == "http://localhost:8081/v1/embeddings"
 
+    def test_version_carrying_bases_are_never_double_versioned(self):
+        """Google's compat root carries `v1beta` mid-path — `/v1` must NOT go on.
+
+        The observed corruption: `.../v1beta/openai` + adapter append = the
+        nonexistent route `.../openai/v1/chat/completions`.
+        """
+        assert embeddings.openai_route_base(
+            "https://generativelanguage.googleapis.com/v1beta/openai/"
+        ) == "https://generativelanguage.googleapis.com/v1beta/openai"
+        assert embeddings.openai_route_base("https://openrouter.ai/api/v1") == (
+            "https://openrouter.ai/api/v1"
+        )
+        assert embeddings.openai_route_base("http://localhost:8081") == (
+            "http://localhost:8081/v1"
+        )
+
+    def test_transport_classifies_a_stalled_read_as_the_no_response_class(self):
+        """A read stall raises bare TimeoutError — it must arrive as TransportError(0).
+
+        urllib only raises HTTPError for real HTTP responses; the stall used to
+        escape unclassified, bypassing the ADR-0002 retry policy entirely
+        (observed live: Google's compat edge hung past the socket budget).
+        """
+        from unittest import mock
+
+        transport = embeddings.urllib_transport(api_key="test-key", timeout=60)
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with pytest.raises(embeddings.TransportError) as box:
+                transport("https://host.example/v1/chat/completions", {"model": "m"})
+
+        assert box.value.status == 0
+
+    def test_no_response_errors_retry_per_adr_0002(self):
+        """Status 0 (stall / no HTTP response) is the 408-class: retry within budget."""
+        error = embeddings.TransportError(0, "TimeoutError: the read operation timed out")
+        assert embeddings.should_retry(error, attempt=0, retries=3)
+        assert embeddings.should_retry(error, attempt=2, retries=3)
+        assert not embeddings.should_retry(error, attempt=3, retries=3)
+
     def test_embed_splits_inputs_into_batches_under_the_batch_size(self):
         transport = FakeTransport()
         adapter = embeddings.EndpointEmbeddings(

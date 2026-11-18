@@ -35,6 +35,7 @@ def test_base_defaults_match_the_spec(tmp_path):
         "batch_size",
         "retries",
         "tokenizer",
+        "chunk_max_tokens",  # the chunker's per-chunk budget moved into config (ADR-0001)
         "sparse",
         "cache_path",
     }
@@ -82,8 +83,8 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     assert serving["temperature"] == 0  # PINNED
     assert isinstance(serving["api_key"], str) and serving["api_key"]  # secrets carry the key
     judge = config["eval"]["judge_llm"]  # ticket 08's block, wired into config now
-    assert judge["base_url"] == "https://ollama.com/v1"
-    assert judge["model"] == "beam"  # the live free judge (pinned to Ollama Cloud)
+    assert judge["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert judge["model"] == "gemini-3.8-flash"  # the live free judge (Google AI Studio pool)
     assert isinstance(judge["api_key"], str) and judge["api_key"]
     reranker_block = config["reranker"]  # implemented but OFF by default
     assert reranker_block["base_url"] == "http://localhost:8081"  # local TEI position

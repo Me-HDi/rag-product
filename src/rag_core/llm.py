@@ -31,7 +31,13 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from rag_core.embeddings import Transport, TransportError, should_retry, urllib_transport
+from rag_core.embeddings import (
+    Transport,
+    TransportError,
+    openai_route_base,
+    should_retry,
+    urllib_transport,
+)
 
 # 429 rate-limit retry attempts (free-tier hosting rate-limits)
 DEFAULT_RETRIES = 3
@@ -58,8 +64,7 @@ class EndpointLLM:
         api_key: str | None = None,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
-        base_url = base_url.rstrip("/")
-        self.base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
+        self.base_url = openai_route_base(base_url)
         self.model = model
         self.temperature = float(temperature)
         self.retries = max(0, int(retries))

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -62,11 +63,43 @@ class TransportError(RuntimeError):
 # retrying within seconds can never succeed and would burn the day's budget).
 TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
+# Cloudflare-fronted API edges (Groq's is one) answer 403 error-1010 to
+# urllib's default `Python-urllib/3.x` signature — the same lesson the PDF
+# fetcher learned live (parsing._BROWSER_USER_AGENT): requests ride a
+# browser-like User-Agent so the edge treats them as a client, not a bot.
+_TRANSPORT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/126.0.0.0 Safari/537.36"
+)
+
 
 def should_retry(error: TransportError, attempt: int, retries: int) -> bool:
     """Whether one transport error is retried with exponential backoff (ADR-0002)."""
     daily = "per-day" in error.detail  # daily-quota 429: only a reset can help
-    return error.status in TRANSIENT_STATUSES and not daily and attempt < retries
+    # status 0 = NO HTTP response at all (stalled read or failed connection):
+    # the 408-class "a fresh identical request can plausibly survive" shape —
+    # free-tier endpoints stall instead of answering (observed live: Google's
+    # compat edge hung past the socket budget, 15 Nov 2026)
+    transient = error.status in TRANSIENT_STATUSES or error.status == 0
+    return transient and not daily and attempt < retries
+
+
+def openai_route_base(base_url: str) -> str:
+    """The OpenAI-style API root for a `base_url`: `/v1` appended only when no
+    version segment exists anywhere in the path.
+
+    Some hosts name the version in the path themselves and must NOT get the
+    conventional `/v1` bolted on: Google's OpenAI-compat base
+    `.../v1beta/openai` carries `v1beta` mid-path (appending `/v1` produced
+    the corrupt route `.../openai/v1/chat/completions`, observed live
+    15 Nov 2026), while `/api/v1`-style bases and bare hosts keep working:
+    `https://openrouter.ai/api/v1` unchanged, `http://localhost:8081` gets
+    `/v1`.
+    """
+    base = base_url.rstrip("/")
+    if re.search(r"/v\d+[a-z]*(?:/|$)", base):
+        return base
+    return f"{base}/v1"
 
 
 def urllib_transport(api_key: str | None = None, *, timeout: float | None = None) -> Transport:
@@ -77,7 +110,7 @@ def urllib_transport(api_key: str | None = None, *, timeout: float | None = None
     """
 
     def post(url: str, payload: dict) -> Any:
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "User-Agent": _TRANSPORT_USER_AGENT}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         request = urllib.request.Request(
@@ -89,6 +122,11 @@ def urllib_transport(api_key: str | None = None, *, timeout: float | None = None
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
             raise TransportError(error.code, detail) from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            # NO HTTP response: stalled read or failed connection (the
+            # traceback showed a bare TimeoutError escaping, unclassified,
+            # un-retried) — status 0, the retryable no-response class
+            raise TransportError(0, f"{type(error).__name__}: {error}") from error
 
     return post
 
@@ -115,8 +153,7 @@ class EndpointEmbeddings:
         api_key: str | None = None,
         sleeper: Callable[[float], None] = time.sleep,
     ) -> None:
-        base_url = base_url.rstrip("/")
-        self.base_url = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
+        self.base_url = openai_route_base(base_url)
         self.model = model
         self.transport = transport if transport is not None else urllib_transport(api_key)
         self.batch_size = max(1, int(batch_size))

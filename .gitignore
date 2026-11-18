@@ -1,6 +1,7 @@
 .obsidian/
 out.txt
 replay_chunks_per_question.py
+probe_judge.py
 results/ingest
 results/page-offset
 results/ask
