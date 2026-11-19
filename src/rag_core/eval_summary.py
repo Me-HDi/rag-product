@@ -62,6 +62,15 @@ SUMMARY_COLUMNS: tuple[str, ...] = (
 # "One owner per shape") — importers must not restate it.
 JUDGED_METRICS = ("answer_precision", "answer_recall", "faithfulness")
 
+# The Answer Verdict vocabulary (GLOSSARY.md): the three verdicts in glossary
+# order and the one judged metric's name, owned beside JUDGED_METRICS. Every
+# consumer — the prompt, the judged pass, the judge file, the report, and both
+# summary renderers — imports these and never restates a literal. JUDGED_METRICS
+# becomes `(ANSWER_VERDICT_METRIC,)` when the artifact cells swap; until then it
+# keeps its value, so no metric name or artifact shape moves.
+VERDICTS = ("correct", "incorrect", "refusal")
+ANSWER_VERDICT_METRIC = "answer_verdict"
+
 
 def summary_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
     """The per-(config, mode) human summary CSV rendered from the summary dict."""

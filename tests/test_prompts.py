@@ -6,6 +6,7 @@ The prompt builder is observed directly — no LLM, no retriever, no network
 
 import pytest
 
+from rag_core import eval as eval_module
 from rag_core import prompts
 from rag_core.interfaces import Chunk
 
@@ -127,6 +128,13 @@ class TestCitationMechanics:
 
     def test_zero_citation_answer_maps_to_nothing(self):
         assert prompts.citations("No markers at all.", CHUNKS) == []
+
+    def test_the_marker_pattern_has_one_owner_in_the_prompts_module(self):
+        """ONE compiled regex serves citation mapping here and marker stripping
+        in the deterministic scorer; the scorer imports it, never re-exports a
+        twin (CODING_STANDARDS.md, "One owner per shape")."""
+        assert prompts.CITATION_MARKERS.findall("0.69 [1], up from 0.67 [2]") == ["1", "2"]
+        assert not hasattr(eval_module, "CITATION_MARKERS")
 
     def test_the_extraction_survives_numbers_elsewhere_in_the_text(self):
         """Real text carries numbers (pages, years) — bracketed counts only are markers."""

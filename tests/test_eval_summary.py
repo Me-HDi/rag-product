@@ -104,6 +104,14 @@ def write(tmp_path, summary) -> list[dict]:
         return list(csv.DictReader(source))
 
 
+def test_verdict_vocabulary_and_metric_name_have_one_owner():
+    """The three verdicts in glossary order and the judged metric's name live
+    beside `JUDGED_METRICS`; the prompt, the judge file, the report, and both
+    summary renderers import them instead of restating a literal."""
+    assert eval_summary.VERDICTS == ("correct", "incorrect", "refusal")
+    assert eval_summary.ANSWER_VERDICT_METRIC == "answer_verdict"
+
+
 def test_summary_columns_follow_the_contract_order():
     """The ticket's column contract, exact and ordered: one determinstic metric
     family (n everywhere, filing/any_pg/all_pg Rates covered by n), then each

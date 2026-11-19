@@ -452,6 +452,14 @@ def test_judge_sidecar_columns_are_the_exact_contract():
     assert judging.JUDGED_METRICS is eval_summary.JUDGED_METRICS
 
 
+def test_verdict_vocabulary_has_no_restated_twin():
+    """A module that carries the verdict tuple imports the eval_summary object
+    (identity, not a twin), so the prompt, judge file, report, and renderers
+    cannot drift (CODING_STANDARDS.md, "One owner per shape")."""
+    for module in (judging, eval_module, reporting):
+        assert getattr(module, "VERDICTS", eval_summary.VERDICTS) is eval_summary.VERDICTS
+
+
 def test_judge_artifact_paths_are_renamed_from_the_ragas_era():
     results_dir = Path("results") / "eval"
     assert (
