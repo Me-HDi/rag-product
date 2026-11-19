@@ -129,7 +129,7 @@ def test_paren_and_minus_negatives():
 
 def test_citation_markers_stripped_from_the_answer_before_extraction():
     answer = "quick ratio is 0.69 times [1], up from 0.67 times [2]"
-    assert eval_module.extract_numbers(eval_module.CITATION_MARKERS.sub(" ", answer)) == [
+    assert eval_module.extract_numbers(prompts.CITATION_MARKERS.sub(" ", answer)) == [
         (0.69, False),
         (0.67, False),
     ]

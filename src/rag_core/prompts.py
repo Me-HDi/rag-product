@@ -33,7 +33,11 @@ INSUFFICIENCY_STATEMENT = (
     "The sources do not contain sufficient information to answer this question."
 )
 
-CITATION_PATTERN = re.compile(r"\[(\d+)\]")
+# The [n] citation marker: the prompt's citation contract read back out of an
+# answer. ONE owner (CODING_STANDARDS.md, "One owner per shape"): `citations`
+# reads a marker's number from it, and the deterministic scorer strips markers
+# before reading numbers (a marker is a mechanical reference, never a claim).
+CITATION_MARKERS = re.compile(r"\[(\d+)\]")
 
 PROMPT_TEMPLATE = """You answer a question using ONLY the numbered filing sources below.
 
@@ -87,7 +91,7 @@ def build_prompt(question: str, chunks: Sequence[Chunk]) -> str:
 def citation_numbers(answer: str) -> list[int]:
     """The [n] markers in the answer text — first-appearance order, deduplicated."""
     numbers: list[int] = []
-    for match in CITATION_PATTERN.finditer(answer):
+    for match in CITATION_MARKERS.finditer(answer):
         number = int(match.group(1))
         if number not in numbers:
             numbers.append(number)

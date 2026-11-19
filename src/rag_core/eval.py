@@ -157,8 +157,6 @@ NUMBER_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
-CITATION_MARKERS = re.compile(r"\[\d+\]")  # mechanical [n] markers are not numeric claims
-
 
 def _closes_paren(text: str, end: int) -> bool:
     """Whether a closing paren confirms the sign soon after a parenthesized token."""
@@ -231,7 +229,7 @@ def numeric_match(answer: str, gold: str, tolerance: float) -> bool | None:
     gold_numbers = extract_numbers(gold)
     if not gold_numbers:
         return None  # nothing numeric in the gold to verify against
-    answer_numbers = extract_numbers(CITATION_MARKERS.sub(" ", str(answer)))
+    answer_numbers = extract_numbers(prompts.CITATION_MARKERS.sub(" ", str(answer)))
     if not answer_numbers:
         return False  # numeric gold, non-insufficient answer, no number stated → fail
     for gold_value, gold_pct in gold_numbers:
