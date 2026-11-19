@@ -20,7 +20,7 @@ The suite is network-free and Qdrant-free: everything runs through fakes whose p
 
 ## Domain nouns come from the glossary
 
-`GLOSSARY.md` is the vocabulary: a new concept gets an entry first, then config, code, and docs speak one noun. Precedent: the retooled judged metrics landed with glossary entries (Faithfulness, Answer Precision, Answer Recall) so their README and config surfaces could share the words. Check: a diff coining a second name for a concept the glossary already holds is a finding, in either direction — resolve it once in the glossary, then rename.
+`GLOSSARY.md` is the vocabulary: a new concept gets an entry first, then config, code, and docs speak one noun. Precedent: the answer-verdict suite begins with glossary entries (Answer Verdict, Accuracy, Refusal rate, Incorrect rate) so code, README, and config surfaces can share the words. Check: a diff coining a second name for a concept the glossary already holds is a finding, in either direction — resolve it once in the glossary, then rename.
 
 ## How new rules land
 

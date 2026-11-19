@@ -51,7 +51,7 @@ The questions whose evidence's filing is inside the doc-selection list (74 quest
 _Avoid_: covered set
 
 **Baseline**:
-The officially stored result of the dense-mode eval run; every later config must beat it to count.
+The officially stored result of the dense-mode eval run; every later config must beat it to count. A config beats the Baseline when Accuracy rises and the Incorrect rate does not rise. No separate refusal gate exists: a `refusal` counts against Accuracy, so a config that refuses more has already paid for it.
 
 **Citation**:
 A `[n]` marker in an answer referring to the n-th numbered source chunk in the prompt context.
@@ -67,14 +67,23 @@ Mean reciprocal rank of the best gold page among retrieved results.
 **Numeric match**:
 Deterministic comparison of numbers extracted from the answer and the gold answer under a relative tolerance (default 1%), respecting units and rounding. Reported as a detail column in the per-question report and counted (applicable vs. n-a) in the summary, not one of the judged metrics — determinism stays a click away without crowding the judged suite.
 
-**Faithfulness**:
-Judged metric: how well the answer stays grounded in the retrieved context, measured claim by claim. A row whose contexts do not replay exactly is scored n-a rather than judged against stale text.
+**Answer Verdict**:
+One judged class per Question: `correct`, `incorrect`, or `refusal`. `correct` needs the gold answer's conclusion and its key numbers within the 1% relative tolerance Numeric match applies; a right conclusion with wrong numbers is `incorrect`, a caveat attached to a stated answer is not a refusal, and extra true facts do not hurt. A `refusal` is a VERDICT — the answer declines the Question as asked — not the `insufficient` flag, which is a CAUSE. A row carries one verdict or `n-a`; the verdict, never a score, is what the rates count.
+_Avoid_: answer score, grade
 
-**Answer Precision**:
-Judged metric: claim-level precision of the answer against the gold answer — how many of the answer's claims the gold answer supports. Reported without contexts so replay drift never blocks it.
+**Accuracy**:
+The share of judged Questions whose Answer Verdict is `correct`: `correct / judged`, where `judged` is the count of rows with a verdict. A `refusal` counts against Accuracy; a row with no verdict is `n-a` and enters neither the numerator nor the denominator.
 
-**Answer Recall**:
-Judged metric: claim-level recall against the gold answer — how many of the gold answer's claims the answer captures. Reported without contexts so replay drift never blocks it.
+**Refusal rate**:
+The share of judged Questions whose Answer Verdict is `refusal`: `refusal / judged`. One of three separate rates, reported with the count of rows behind it and the `n-a` count beside it, so a small denominator cannot masquerade as a rate.
+
+**Incorrect rate**:
+The share of judged Questions whose Answer Verdict is `incorrect`: `incorrect / judged`. One of three separate rates, reported with the count of rows behind it and the `n-a` count beside it; the Baseline rule gates on it beside Accuracy.
+
+**insufficient**:
+The ledger flag that records a CAUSE: the answer took the declared insufficiency escape, or no source was retrieved. Distinct from `refusal`, a VERDICT: the answer declines the Question. A row is one or the other — a flagged refusal (zero judge calls) or a judged refusal from the answer's own words — and the verdict is what the rates count.
+_Avoid_: refusal (when naming the flag)
+
 ### Serving
 
 **Endpoint**:
