@@ -62,15 +62,16 @@ instrumented) — travels in the run manifest and the summary file.
 The judged pass rides the runner as a BUILT-IN rail (`--judge
 none|dense|hybrid|both`, default `both`, replacing the old `--ragas` flag):
 after every answer pass, the modes BOTH selected by `--judge` AND answered run
-their judged pass (`rag_core.judging.run_judge`) — an append-only judge sidecar
-per (config, mode) resumed by (financebench_id, mode) exactly like the ledger;
-each pass's record (exact judge calls/retries, remaining ids on a stop, the
-sidecar path) lands in the per-(config, mode) judged manifest and on the run
-outcome's `runs[i]["judge"]`. `--judge none` is a deterministic-only round:
-zero judge calls, no judged artifacts. A judged daily-quota 429 stops the pass
-cleanly keeping every judged row (resumable); judged transport failures exit
-non-zero. `--mode` and `--judge` stay orthogonal
-(`--mode hybrid --judge both` answers and judges hybrid only).
+their judged pass (`rag_core.judging.run_judge`) — an append-only judge file
+per (config, mode) resumed by (financebench_id, mode) exactly like the ledger,
+holding one Answer Verdict per row (refusals included, no retriever or
+contexts involved); each pass's record (exact judge calls/retries, remaining
+ids on a stop, the judge-file path) lands in the per-(config, mode) judged
+manifest and on the run outcome's `runs[i]["judge"]`. `--judge none` is a
+deterministic-only round: zero judge calls, no judged artifacts. A judged
+daily-quota 429 stops the pass cleanly keeping every judged row (resumable);
+judged transport failures exit non-zero. `--mode` and `--judge` stay
+orthogonal (`--mode hybrid --judge both` answers and judges hybrid only).
 After each mode's passes the per-(config, mode) REPORT CSV
 (`<config>_<mode>_report.csv`) is REWRITTEN fresh from the append-only sources
 (`rag_core.reporting`: ledger + judge sidecar joined on (financebench_id, mode)
@@ -664,20 +665,20 @@ def run_eval(
     The judged pass is the runner's BUILT-IN rail: `judge` selects which modes
     get it (`none`|`dense`|`hybrid`|`both`, default `both` — the CLI's `--judge`
     choices), each pass runs `rag_core.judging.run_judge` over that mode's
-    completed ledger (`faithfulness` rides contexts replayed offline from the
-    embed cache — a drifted replay reads it n-a — while `answer_precision` /
-    `answer_recall` judge the stored answer vs the gold answer with no
-    contexts). Judged rows append to the per-(config, mode) judge sidecar
-    resumed by `(financebench_id, mode)`; the judged pass record (exact
-    judge-call counts, remaining ids on a stop, the sidecar path) lands in the
-    judged manifest and on the run outcome under `runs[i]["judge"]`. A judged
-    daily-quota 429 stops cleanly (the CLI exits 0); transport failures stop
-    loudly. The judged passes run AFTER every answer pass (two answer passes
-    then two judged passes for `--mode both`), and the baseline is marked last
-    when asked. Every mode's derived report CSV rewrites fresh after its
-    passes (judged cells `n-a` where the mode's sidecar has no verdict — so a
-    `--judge none` round still writes the report deterministic-only), and the
-    report path rides the run record under `runs[i]["report"]`.
+    completed ledger. The pass is CSV-in / verdicts-out: it needs no retriever,
+    no embed cache, and no Qdrant, judging the stored answer against the gold
+    answer with Citation markers removed (no retrieved contexts, no Question
+    type). Verdicts append to the per-(config, mode) judge file resumed by
+    `(financebench_id, mode)`; the pass record (exact judge-call counts,
+    remaining ids on a stop, the judge-file path) lands in the judged manifest
+    and on the run outcome under `runs[i]["judge"]`. A judged daily-quota 429
+    stops cleanly (the CLI exits 0); transport failures stop loudly. The judged
+    passes run AFTER every answer pass (two answer passes then two judged
+    passes for `--mode both`), and the baseline is marked last when asked. Every
+    mode's derived report CSV rewrites fresh after its passes (judged cells
+    `n-a` where the mode's judge file has no verdict — so a `--judge none`
+    round still writes the report deterministic-only), and the report path
+    rides the run record under `runs[i]["report"]`.
     """
     judged_wants = JUDGED_MODES.get(judge)
     if judged_wants is None:
@@ -736,7 +737,6 @@ def run_eval(
                     mode=mode,
                     ids=ids,
                     results_dir=results_dir,
-                    retriever=engine,
                     judge_factory=judge_factory,
                     now=now,
                 )

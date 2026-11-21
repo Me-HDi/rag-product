@@ -1,11 +1,10 @@
 """The eval summary surfaces (ticket 04): ONE summary dict, rendered three ways.
 
 `rag_core.eval.summarize` aggregates a (config, mode) ledger into the ONE
-summary dict — deterministic metrics per Question type plus overall. When a
-judged pass ran, `rag_core.judging.merge_with_summary` folds the judged block
-under the dict's `judge` key (per type + overall, `mean`/`ranked`/`na` per
-metric; a `--judge none` round rewrites the dict WITHOUT that key — the
-renderers here tolerate both shapes). This module renders that dict:
+summary dict — deterministic metrics per Question type plus overall. Ticket 05
+owns the judged block's new shape; until then the judged pass writes no
+`judge` key, and the renderers here tolerate a dict with or without that key
+(a `--judge none` round never has one). This module renders that dict:
 
 - the canonical summary JSON is the dict itself, written verbatim by the pass
   that last owned it (the deterministic-only pass or the judged pass);
