@@ -83,11 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--judge",
         choices=("none", "dense", "hybrid", "both"),
         default="both",
-        help="Which answered modes the judged pass scores (faithfulness, "
-        "answer_precision, answer_recall) after their answer pass, judging over "
-        "the config's OWN eval.judge_llm endpoint and appending a per-(config, "
-        "mode) judge sidecar CSV keyed by (financebench_id, mode) — resumable "
-        "the same way the ledger is. none keeps the round deterministic-only "
+        help="Which answered modes get the judged Answer-Verdict pass "
+        "(correct/incorrect/refusal per row) after their answer pass, judging "
+        "over the config's OWN eval.judge_llm endpoint and appending a "
+        "per-(config, mode) judge CSV keyed by (financebench_id, mode) — "
+        "resumable the same way the ledger is. none keeps the round "
+        "deterministic-only "
         "(zero judge calls, no judged artifacts); dense/hybrid narrow the "
         "judged spend to one mode; both (default) judges every answered mode. "
         "A daily-quota 429 stops the judging cleanly (rows kept, resume state "
