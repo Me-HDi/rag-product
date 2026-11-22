@@ -106,9 +106,9 @@ from typing import Any
 
 from rag_core import page_offset, prompts, reporting
 from rag_core.embeddings import TransportError
-from rag_core.eval_summary import (  # the summary surfaces (ticket 04)
-    JUDGED_METRICS,
+from rag_core.eval_summary import (  # the summary surfaces
     format_summary,
+    judge_block,
     summary_csv_path,
     write_summary_csv,
 )
@@ -582,20 +582,24 @@ def write_baseline(
     """Mark the named run's artifacts as THE official baseline-to-beat.
 
     `results/eval/baseline.json` is durable and self-describing: the WHOLE
-    artifact family's paths (the append-only ledger CSV, the judge sidecar, the
+    artifact family's paths (the append-only ledger CSV, the judge file, the
     derived report, BOTH summary surfaces, and the run manifest — each forward-
     slashed so the marker travels across OSes), the config name, the models,
     the Question ids, and a metrics snapshot at marking time — the
-    deterministic overall block verbatim plus the three judged metrics each as
-    the summary's judged overall block records them (mean + ranked/na
-    coverage); a round that ran `--judge none` records the judged names with
-    ABSENT means and zero counts, never fake values. The naming conventions are
-    the artifact modules' own (`<config>_<mode>` family). Later runs supersede
-    it by writing a new baseline.json (this module just makes the marker
-    possible, never automatic).
+    deterministic overall block verbatim plus the Answer Verdict `judge.overall`
+    block verbatim (the three verdict counts, the n-a count, and Accuracy /
+    Refusal rate / Incorrect rate with their judged counts). A round that ran
+    `--judge none` records the block with zero counts and every rate `null`,
+    never a fake value. The naming conventions are the artifact modules' own
+    (`<config>_<mode>` family). Later runs supersede it by writing a new
+    baseline.json (this module just makes the marker possible, never automatic).
     """
     results_dir = Path(results_dir)
-    judged_overall = (summary.get("judge") or {}).get("overall") or {}
+    judged_overall = (summary.get("judge") or {}).get("overall")
+    if judged_overall is None:
+        # --judge none: the names are present, the absent numbers are marked
+        # absent (zero counts, null rates) rather than faked.
+        judged_overall = judge_block((), ())["overall"]
     payload = {
         "baseline": True,
         "marked_at": _now(now),
@@ -612,14 +616,7 @@ def write_baseline(
         "question_ids": list(question_ids),
         "metrics": {
             **(summary.get("overall") or {}),
-            **{
-                metric: {
-                    "mean": (judged_overall.get(metric) or {}).get("mean"),
-                    "ranked": int((judged_overall.get(metric) or {}).get("ranked") or 0),
-                    "na": int((judged_overall.get(metric) or {}).get("na") or 0),
-                }
-                for metric in JUDGED_METRICS
-            },
+            "judge": judged_overall,
         },
         "note": (
             "official baseline-to-beat (spec user story 25); a later run "
@@ -629,6 +626,40 @@ def write_baseline(
     path = results_dir / BASELINE_FILE
     reporting.write_json(path, payload)
     return path
+
+
+def _assert_baseline_ready(run: Mapping[str, Any], summary: Mapping[str, Any]) -> None:
+    """Refuse to make a PARTIAL round THE Baseline.
+
+    Marking is an explicit operator action on a completed run. A stopped answer
+    pass, a stopped judged pass (daily quota or transport), or a completed pass
+    that still left rows without a verdict (judge errors, empty text) is not a
+    bar the next config can be compared against: the numbers are honest but
+    incomplete. `--judge none` stays markable — a completed deterministic round
+    is exactly what its marker records, with zero counts and null rates.
+    """
+    answer_stop = (run.get("stop") or {}).get("reason")
+    if answer_stop != "completed":
+        raise ValueError(
+            "cannot mark the Baseline from a partial round: the answer pass "
+            f"stopped ({answer_stop}); rerun it to completion first"
+        )
+    judged = run.get("judge")
+    if judged is None:
+        return  # --judge none: a completed deterministic round is markable
+    judged_stop = (judged.get("stop") or {}).get("reason")
+    if judged_stop != "completed":
+        raise ValueError(
+            "cannot mark the Baseline from a partial judged round: the verdict "
+            f"pass stopped ({judged_stop}); resume the same command first"
+        )
+    overall = (summary.get("judge") or {}).get("overall") or {}
+    missing = int((overall.get("answer_verdict") or {}).get("na") or 0)
+    if missing:
+        raise ValueError(
+            f"cannot mark the Baseline while {missing} judged rows have no verdict "
+            "(judge errors or empty text); repair or rerun those rows first"
+        )
 
 
 # --- the runner ---------------------------------------------------------------
@@ -754,11 +785,13 @@ def run_eval(
     if mark_baseline:
         primary = outcomes[0]
         summary_path = Path(primary["summary_path"])
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        _assert_baseline_ready(primary, summary)
         write_baseline(
             results_dir,
             config_name=str(config.name),
             mode=primary["mode"],
-            summary=json.loads(summary_path.read_text(encoding="utf-8")),
+            summary=summary,
             models=models,
             top_k=top_k,
             question_ids=primary["ids_in_play"],

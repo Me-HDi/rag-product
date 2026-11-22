@@ -10,6 +10,7 @@ the same seam `python -m apps.eval run` wires argv into.
 import csv
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -749,19 +750,137 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
         if key != "judge_csv":
             assert Path(baseline[key]).is_file()
 
-    # the metrics snapshot: the deterministic block verbatim, plus the one
-    # judged metric's name with ABSENT numbers (ticket 06 rewrites this payload
-    # to carry the verdict distribution and the three rates verbatim)
+    # the metrics snapshot: the deterministic block verbatim, plus the judge
+    # block with zero counts and null rates (the JSON world's n-a)
     metrics = baseline["metrics"]
     summary = json.loads(
         (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
     )
     for name, value in summary["overall"].items():
         assert metrics[name] == value  # the deterministic block rides verbatim
-    assert metrics["answer_verdict"] == {"mean": None, "ranked": 0, "na": 0}
+    assert metrics["judge"]["answer_verdict"] == {
+        "correct": 0,
+        "incorrect": 0,
+        "refusal": 0,
+        "na": 0,
+    }
+    for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
+        assert metrics["judge"][metric] == {"rate": None, "judged": 0, "na": 0}
     marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
     assert "context_recall" not in marker_text  # the retired judged names are gone
     assert "context_precision" not in marker_text
+    for retired in ("faithfulness", "answer_precision", "answer_recall"):
+        assert retired not in marker_text
+
+
+class VerdictJudge:
+    """Injected verdict engine: one scripted class per row (reason discarded)."""
+
+    model = "fake-judge"
+
+    def __init__(self, verdicts=None):
+        self.verdicts = dict(verdicts or {})
+        self.calls = 0
+        self.retries = 0
+
+    async def verdict(self, *, question, reference, response):
+        self.calls += 1
+        return SimpleNamespace(
+            value=self.verdicts.get(question, "correct"),
+            reason="RATIONALE-not-persisted",
+        )
+
+
+class QuotaJudge:
+    """The first verdict call hits the daily-quota stop."""
+
+    model = "fake-judge"
+
+    def __init__(self):
+        self.calls = 0
+        self.retries = 0
+
+    async def verdict(self, *, question, reference, response):
+        self.calls += 1
+        raise TransportError(429, "HTTP request failed [429]: per-day limit exhausted")
+
+
+def test_run_eval_baseline_marker_carries_the_judged_block_verbatim(tmp_path):
+    """The marker and the summary cannot disagree: the judge block is copied."""
+    results_dir = tmp_path / "results" / "eval"
+    eval_module.run_eval(
+        make_config(),
+        modes=("dense",),
+        eval_set_path=tmp_eval_set(tmp_path),
+        results_dir=results_dir,
+        answer=ScriptedAnswer(ANSWERS),
+        judge="both",
+        judge_factory=lambda config: VerdictJudge(),
+        mark_baseline=True,
+    )
+
+    summary = json.loads(
+        (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    baseline = json.loads((results_dir / "baseline.json").read_text(encoding="utf-8"))
+    for name, value in summary["overall"].items():
+        assert baseline["metrics"][name] == value  # deterministic block verbatim
+    assert baseline["metrics"]["judge"] == summary["judge"]["overall"]  # judged block verbatim
+    block = baseline["metrics"]["judge"]
+    assert block["answer_verdict"] == {
+        "correct": 3,
+        "incorrect": 0,
+        "refusal": 0,
+        "na": 0,
+    }
+    assert block["accuracy"] == {"rate": 1.0, "judged": 3, "na": 0}
+    assert block["refusal_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
+    assert block["incorrect_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
+
+    marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
+    for retired in (
+        "faithfulness",
+        "answer_precision",
+        "answer_recall",
+        "context_replay",
+    ):
+        assert retired not in marker_text
+
+
+def test_run_eval_refuses_to_mark_a_judged_quota_stop_as_the_baseline(tmp_path):
+    """A partial judged round is resumable, never THE Baseline."""
+    results_dir = tmp_path / "results" / "eval"
+    with pytest.raises(ValueError, match="partial judged round"):
+        eval_module.run_eval(
+            make_config(),
+            modes=("dense",),
+            eval_set_path=tmp_eval_set(tmp_path),
+            results_dir=results_dir,
+            answer=ScriptedAnswer(ANSWERS),
+            judge="both",
+            judge_factory=lambda config: QuotaJudge(),
+            mark_baseline=True,
+        )
+    assert not (results_dir / "baseline.json").exists()
+    assert (results_dir / "testcfg_dense_judge_manifest.json").is_file()  # resume state kept
+
+
+def test_run_eval_refuses_to_mark_a_judge_error_row_as_the_baseline(tmp_path):
+    """A completed pass with an n-a verdict row is still incomplete for the bar."""
+    results_dir = tmp_path / "results" / "eval"
+    judge = VerdictJudge({"Q fid_002?": "partially-correct"})
+    with pytest.raises(ValueError, match="have no verdict"):
+        eval_module.run_eval(
+            make_config(),
+            modes=("dense",),
+            eval_set_path=tmp_eval_set(tmp_path),
+            results_dir=results_dir,
+            answer=ScriptedAnswer(ANSWERS),
+            judge="both",
+            judge_factory=lambda config: judge,
+            mark_baseline=True,
+        )
+    assert not (results_dir / "baseline.json").exists()
 
 
 def test_run_eval_no_baseline_marker_without_the_flag(tmp_path):
