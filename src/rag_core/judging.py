@@ -55,9 +55,11 @@ columns: `financebench_id, mode, config, question, type, answer_verdict`. A
 cumulative `<config>_<mode>_judge_manifest.json` records each pass: the verdict
 counts, the flag-caused refusal subset, text-missing and judge-error rows,
 hosted judge calls/retries, the stop verdict, and the remaining ids on a stop.
-The judged summary surfaces do not exist in this pass yet (ticket 05 owns
-them): the deterministic summary stays untouched and no retired metric name or
-fake zero is written by the judged pass.
+Each pass also re-renders BOTH summary surfaces from ONE summary dict: the
+canonical JSON gains a `judge` block (the three verdict counts, the n-a count,
+and Accuracy / Refusal rate / Incorrect rate each with its judged count), and
+the human summary CSV plus the ONE console table render that same dict. No
+retired metric name and no fake zero is written by the judged pass.
 
 Telemetry: ragas phones home through `track()` (batched upstream posts) —
 this module sets `RAGAS_DO_NOT_TRACK=true` BEFORE any ragas import, keeping a
@@ -82,10 +84,17 @@ os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 
 from openai import AsyncOpenAI
 
-from rag_core import prompts
+from rag_core import prompts, reporting
 from rag_core.config import resolve_api_key
 from rag_core.embeddings import TransportError, should_retry
-from rag_core.eval_summary import ANSWER_VERDICT_METRIC, VERDICTS
+from rag_core.eval_summary import (
+    ANSWER_VERDICT_METRIC,
+    VERDICTS,
+    format_summary,
+    judge_block,
+    summary_csv_path,
+    write_summary_csv,
+)
 from rag_core.interfaces import Chunk
 
 DEFAULT_RETRIES = 3  # burst-429 + transient-upstream retry budget (ADR-0002)
@@ -579,6 +588,37 @@ def _record_row(
     }
 
 
+def _write_judged_summary(
+    results_dir: Path | str,
+    config: Mapping[str, Any],
+    *,
+    config_name: str,
+    mode: str,
+    base_rows: Sequence[Mapping[str, Any]],
+    judge_rows: Sequence[Mapping[str, Any]],
+) -> tuple[Path, Path]:
+    """Rewrite BOTH summary surfaces from the ledger plus the verdict block.
+
+    The deterministic block is rebuilt from the ledger exactly as the answer
+    pass writes it; the `judge` block comes from the judge file joined on
+    `(financebench_id, mode)`. The same dict feeds the canonical JSON, the human
+    CSV, and the ONE console table, so the three cannot disagree. A partial pass
+    summarizes the rows that have verdicts and counts the rest `na`.
+    """
+    from rag_core.eval import DEFAULT_TOP_K, summarize
+
+    results_dir = Path(results_dir)
+    top_k = int((config.get("retrieval") or {}).get("top_k") or DEFAULT_TOP_K)
+    summary = summarize(base_rows, config_name=config_name, mode=mode, top_k=top_k)
+    summary["judge"] = judge_block(base_rows, judge_rows)
+    summary_path = results_dir / f"{config_name}_{mode}_summary.json"
+    summary_csv = summary_csv_path(results_dir, config_name, mode)
+    reporting.write_json(summary_path, summary)
+    write_summary_csv(summary_csv, summary)
+    print(format_summary(summary))
+    return summary_path, summary_csv
+
+
 def run_judge(
     config: Mapping[str, Any],
     *,
@@ -636,7 +676,24 @@ def run_judge(
         "stop": {"reason": "completed", "detail": ""},
         "remaining_fids": [],
     }
+    judge_rows = [
+        row for row in read_csv_rows(judge_path) if row.get("financebench_id")
+    ]
     if not todo:
+        # A rerun with nothing left to judge must not erase the judged block the
+        # answer pass just overwrote on the deterministic summary: re-render the
+        # surfaces from the existing judge file (zero judge calls).
+        if judge_rows:
+            summary_path, summary_csv = _write_judged_summary(
+                results_dir,
+                config,
+                config_name=config_name,
+                mode=mode,
+                base_rows=base_rows,
+                judge_rows=judge_rows,
+            )
+            record["summary"] = str(summary_path)
+            record["summary_csv"] = str(summary_csv)
         return record
 
     engine = judge_factory(config) if judge_factory is not None else judge_from_config(config)
@@ -735,6 +792,19 @@ def run_judge(
     record["elapsed_s"] = round(time.perf_counter() - started, 1)
     record["judge_calls"] = engine.calls
     record["judge_retries"] = engine.retries
+    judge_rows = [
+        row for row in read_csv_rows(judge_path) if row.get("financebench_id")
+    ]
+    summary_path, summary_csv = _write_judged_summary(
+        results_dir,
+        config,
+        config_name=config_name,
+        mode=mode,
+        base_rows=base_rows,
+        judge_rows=judge_rows,
+    )
+    record["summary"] = str(summary_path)
+    record["summary_csv"] = str(summary_csv)
     if record["stop"]["reason"] == "daily-quota-429":
         print(
             "STOP: judge daily quota reached — judged rows so far are kept "

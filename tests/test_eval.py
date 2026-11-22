@@ -686,6 +686,10 @@ def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(t
     results_dir = tmp_path / "results" / "eval"
     outcome = run_dense(eval_set, results_dir=results_dir, answer=ScriptedAnswer(ANSWERS))
 
+    summary = json.loads(
+        (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    assert "judge" not in summary  # a deterministic-only round carries no rates
     path = results_dir / "testcfg_dense_summary.csv"
     assert outcome["runs"][0]["summary_csv"] == str(path)
     rows = list(csv.DictReader(path.open(encoding="utf-8")))
@@ -701,9 +705,9 @@ def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(t
     assert overall["filing"] == "1.0000" and overall["any_pg"] == "1.0000"
     assert overall["all_pg"] == "0.6667"
     assert overall["page_mrr"] == "0.8333" and overall["page_mrr_ranked"] == "3"
-    for metric in ("answer_precision", "answer_recall", "faithfulness"):
+    for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
         assert overall[metric] == "n-a"
-        assert overall[f"{metric}_ranked"] == "0"
+        assert overall[f"{metric}_judged"] == "0"
     per_type = rows[0]
     assert per_type["page_mrr"] == "0.5000" and per_type["page_mrr_ranked"] == "1"
 
@@ -745,17 +749,16 @@ def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
         if key != "judge_csv":
             assert Path(baseline[key]).is_file()
 
-    # the metrics snapshot under the new suite's names: the deterministic block
-    # verbatim; the three judged metrics recorded with ABSENT means and zero
-    # counts — the judged names present, no judged values invented
+    # the metrics snapshot: the deterministic block verbatim, plus the one
+    # judged metric's name with ABSENT numbers (ticket 06 rewrites this payload
+    # to carry the verdict distribution and the three rates verbatim)
     metrics = baseline["metrics"]
     summary = json.loads(
         (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
     )
     for name, value in summary["overall"].items():
         assert metrics[name] == value  # the deterministic block rides verbatim
-    for name in ("answer_precision", "answer_recall", "faithfulness"):
-        assert metrics[name] == {"mean": None, "ranked": 0, "na": 0}
+    assert metrics["answer_verdict"] == {"mean": None, "ranked": 0, "na": 0}
     marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
     assert "context_recall" not in marker_text  # the retired judged names are gone
     assert "context_precision" not in marker_text

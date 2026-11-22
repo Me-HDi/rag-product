@@ -1,45 +1,45 @@
-"""The eval summary surfaces (ticket 04): ONE summary dict, rendered three ways.
+"""The eval summary surfaces (spec answer-verdict): ONE summary dict, three ways.
 
 `rag_core.eval.summarize` aggregates a (config, mode) ledger into the ONE
-summary dict — deterministic metrics per Question type plus overall. Ticket 05
-owns the judged block's new shape; until then the judged pass writes no
-`judge` key, and the renderers here tolerate a dict with or without that key
-(a `--judge none` round never has one). This module renders that dict:
+summary dict — deterministic metrics per Question type plus overall. A judged
+pass folds the Answer Verdict `judge` block under the dict's `judge` key (per
+Question type + overall: the three verdict counts, the n-a count, and Accuracy /
+Refusal rate / Incorrect rate each with its judged count). A `--judge none`
+round rewrites the dict WITHOUT that key; the renderers here tolerate both
+shapes.
+
+This module renders that dict:
 
 - the canonical summary JSON is the dict itself, written verbatim by the pass
   that last owned it (the deterministic-only pass or the judged pass);
 - the HUMAN summary CSV `<config>_<mode>_summary.csv` — a row per Question
-  type plus `overall`, metric means at 4dp with their paired coverage counts;
+  type plus `overall`, each rate at 4dp with its judged count beside it;
 - the ONE console table (`format_summary`) — the same column set as the CSV,
   so a staged window's reading needs no separate judged side block.
 
-The CSV is a DERIVED artifact: rewritten fresh every round, never appended and
-never the source of truth (the ledger and the judge sidecar stay sources; the
-JSON stays canonical). Metric cells render at 4dp like every other metric cell
-in the repo's CSV artifacts; an absent mean renders `n-a` — a `--judge none`
-round reads n-a in the judged columns and 0 in their count columns, never a
-zero mean, so an unjudged cell cannot masquerade as a judged zero.
-
-Column contract: `question_type` labels the row (the deterministic rates'
-coverage IS `n`, sitting beside them); every mean whose coverage is a count
-(`page_mrr` and the three judged metrics) is followed by its paired
-`*_ranked` count column, exactly as the ticket speccs. Judged coverage counts
-are the finite-verdict counts (`ranked`); the full `ranked`/`na` counts,
-`numeric_na`, and the replay-class ledger stay canonical in the JSON block.
+The three rates share the judged denominator: Accuracy = `correct / judged`,
+Refusal rate = `refusal / judged`, Incorrect rate = `incorrect / judged`. They
+sum to 1 whenever the group has judged rows. `n` stays the count of all rows in
+the group. The CSV is a DERIVED artifact: rewritten fresh every round, never
+appended and never the source of truth (the ledger and the judge file stay
+sources; the JSON stays canonical). An absent rate renders `n-a` in the CSV and
+`-` in the console — never a zero amount that the round cannot support — while
+its judged count renders `0`.
 """
 
 from __future__ import annotations
 
 import csv
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-NA = "n-a"  # an absent mean cell (the repo's universal not-applicable mark)
+NA = "n-a"  # an absent rate cell (the repo's universal not-applicable mark)
 
-# The summary CSV column contract, exact and ordered: the row label first, then
-# the deterministic block (n beside the rate columns; page_mrr + its covered
-# ranked count), then the three judged means each with its `*_ranked` count.
+# The summary CSV column contract, exact and ordered: the row label first, the
+# deterministic block (n beside the rate columns; page_mrr + its covered ranked
+# count), then the three Answer Verdict rates each with its judged denominator.
 SUMMARY_COLUMNS: tuple[str, ...] = (
     "question_type",
     "n",
@@ -48,27 +48,29 @@ SUMMARY_COLUMNS: tuple[str, ...] = (
     "all_pg",
     "page_mrr",
     "page_mrr_ranked",
-    "answer_precision",
-    "answer_precision_ranked",
-    "answer_recall",
-    "answer_recall_ranked",
-    "faithfulness",
-    "faithfulness_ranked",
+    "accuracy",
+    "accuracy_judged",
+    "refusal_rate",
+    "refusal_rate_judged",
+    "incorrect_rate",
+    "incorrect_rate_judged",
 )
 
-# The canonical judged metric vocabulary, answer-first: the order the summary
-# surfaces (CSV columns, console, JSON) carry. One owner (see CODING_STANDARDS.md,
-# "One owner per shape") — importers must not restate it.
-JUDGED_METRICS = ("answer_precision", "answer_recall", "faithfulness")
-
 # The Answer Verdict vocabulary (GLOSSARY.md): the three verdicts in glossary
-# order and the one judged metric's name, owned beside JUDGED_METRICS. Every
-# consumer — the prompt, the judged pass, the judge file, the report, and both
-# summary renderers — imports these and never restates a literal. JUDGED_METRICS
-# becomes `(ANSWER_VERDICT_METRIC,)` when the artifact cells swap; until then it
-# keeps its value, so no metric name or artifact shape moves.
+# order and the one judged metric's name, owned here. Every consumer — the
+# prompt, the judged pass, the judge file, the report, and both summary
+# renderers — imports these and never restates a literal.
 VERDICTS = ("correct", "incorrect", "refusal")
 ANSWER_VERDICT_METRIC = "answer_verdict"
+
+# The judged-metric tuple keeps one owner beside the vocabulary. The verdict
+# block below is the metric's shape; the tuple is the name future surfaces
+# iterate.
+JUDGED_METRICS = (ANSWER_VERDICT_METRIC,)
+
+# The three rates, in the summary CSV's order. Each rate's judged denominator
+# is the same count: the rows in the group with a verdict.
+RATE_COLUMNS: tuple[str, ...] = ("accuracy", "refusal_rate", "incorrect_rate")
 
 
 def summary_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
@@ -76,7 +78,74 @@ def summary_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Pa
     return Path(results_dir) / f"{config_name}_{mode}_summary.csv"
 
 
-def _judged_group(summary: Mapping[str, Any], question_type: str) -> Mapping[str, Any] | None:
+# --- the judged block --------------------------------------------------------
+
+
+def judge_block(
+    ledger_rows: Sequence[Mapping[str, Any]],
+    judge_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """The canonical `judge` block: verdict counts and three rates per group.
+
+    Ledger rows define the groups (`type`, plus `overall`) and the row universe:
+    a row with no judge-file row counts `na`, never a fake verdict. Judge rows
+    join on `(financebench_id, mode)`; a stray judge row without a ledger row is
+    ignored. `judged` is the sum of the three verdict counts (the shared
+    denominator), `na` counts the rows without a verdict, and each rate is
+    `count / judged` — `None` when `judged` is 0.
+    """
+    verdicts = {
+        (str(row.get("financebench_id")), str(row.get("mode"))): str(
+            row.get("answer_verdict") or ""
+        )
+        for row in judge_rows
+        if row.get("financebench_id")
+    }
+    by_type: dict[str, list[str]] = defaultdict(list)
+    for row in ledger_rows:
+        key = (str(row.get("financebench_id")), str(row.get("mode")))
+        by_type[str(row.get("type") or "")].append(verdicts.get(key, ""))
+
+    def _group(values: Sequence[str]) -> dict[str, Any]:
+        counts = {verdict: 0 for verdict in VERDICTS}
+        na = 0
+        for value in values:
+            if value in counts:
+                counts[value] += 1
+            else:
+                na += 1
+        judged = sum(counts.values())
+
+        def _rate(count: int) -> float | None:
+            return (count / judged) if judged else None
+
+        return {
+            "answer_verdict": {**counts, "na": na},
+            "accuracy": {"rate": _rate(counts["correct"]), "judged": judged, "na": na},
+            "refusal_rate": {
+                "rate": _rate(counts["refusal"]),
+                "judged": judged,
+                "na": na,
+            },
+            "incorrect_rate": {
+                "rate": _rate(counts["incorrect"]),
+                "judged": judged,
+                "na": na,
+            },
+        }
+
+    return {
+        "by_question_type": {
+            question_type: _group(values)
+            for question_type, values in sorted(by_type.items())
+        },
+        "overall": _group([value for values in by_type.values() for value in values]),
+    }
+
+
+def _judged_group(
+    summary: Mapping[str, Any], question_type: str
+) -> Mapping[str, Any] | None:
     """The judged block's group for one question_type (`overall` included), or
     None when no judged pass has touched this round yet."""
     judge = summary.get("judge") or {}
@@ -85,23 +154,23 @@ def _judged_group(summary: Mapping[str, Any], question_type: str) -> Mapping[str
     return (judge.get("by_question_type") or {}).get(question_type) or None
 
 
-def _judged_mean(group: Mapping[str, Any] | None, metric: str) -> float | None:
-    """The judged mean for one metric of one group (None when absent or the
-    group carries no finite value)."""
-    if group is None:
-        return None
-    return (group.get(metric) or {}).get("mean")
+def _rate_entry(group: Mapping[str, Any] | None, metric: str) -> Mapping[str, Any]:
+    """One rate's `{rate, judged, na}` entry (empty when the group is absent)."""
+    return (group or {}).get(metric) or {}
 
 
-def _judged_ranked(group: Mapping[str, Any] | None, metric: str) -> int:
-    """The judged coverage count for one metric (0 when nothing was judged)."""
-    if group is None:
-        return 0
-    return int((group.get(metric) or {}).get("ranked") or 0)
+def _rate_value(group: Mapping[str, Any] | None, metric: str) -> float | None:
+    """One rate's proportion, or None when the group has no judged rows."""
+    return _rate_entry(group, metric).get("rate")
+
+
+def _rate_judged(group: Mapping[str, Any] | None, metric: str) -> int:
+    """The count of rows behind one rate (0 when nothing was judged)."""
+    return int(_rate_entry(group, metric).get("judged") or 0)
 
 
 def _mean_cell(value: Any) -> str:
-    """One 0..1 mean cell: 4 decimal places, or the absent mark."""
+    """One 0..1 proportion cell: 4 decimal places, or the absent mark."""
     return NA if value is None else f"{float(value):.4f}"
 
 
@@ -120,9 +189,9 @@ def _row(
         row[column] = _mean_cell(block[json_key])
     row["page_mrr"] = _mean_cell(block["page_mrr"])
     row["page_mrr_ranked"] = str(block["page_mrr_ranked"])
-    for metric in JUDGED_METRICS:
-        row[metric] = _mean_cell(_judged_mean(judged, metric))
-        row[f"{metric}_ranked"] = str(_judged_ranked(judged, metric))
+    for metric in RATE_COLUMNS:
+        row[metric] = _mean_cell(_rate_value(judged, metric))
+        row[f"{metric}_judged"] = str(_rate_judged(judged, metric))
     return row
 
 
@@ -150,12 +219,17 @@ def write_summary_csv(path: Path | str, summary: Mapping[str, Any]) -> Path:
     return path
 
 
+# --- the ONE console table ---------------------------------------------------
+
+
 def _rate_cell(value: float | None) -> str:
     """One rate cell for the console: a percentage, or `-` when absent."""
     return format(value * 100, ".1f") + "%" if value is not None else "-"
 
 
-def _table_cells(block: Mapping[str, Any], judged: Mapping[str, Any] | None) -> list[str]:
+def _table_cells(
+    block: Mapping[str, Any], judged: Mapping[str, Any] | None
+) -> list[str]:
     """The 12 metric/coverage cells for one group, in contract order."""
     cells = [
         str(block["questions"]),
@@ -165,9 +239,9 @@ def _table_cells(block: Mapping[str, Any], judged: Mapping[str, Any] | None) -> 
         _console_cell(block["page_mrr"]),
         str(block["page_mrr_ranked"]),
     ]
-    for metric in JUDGED_METRICS:
-        cells.append(_rate_cell(_judged_mean(judged, metric)))
-        cells.append(str(_judged_ranked(judged, metric)))
+    for metric in RATE_COLUMNS:
+        cells.append(_rate_cell(_rate_value(judged, metric)))
+        cells.append(str(_rate_judged(judged, metric)))
     return cells
 
 
@@ -187,22 +261,23 @@ _CONSOLE_HEADERS: tuple[str, ...] = (
     "all_pg",
     "page_mrr",
     "mrr_r",
-    "prec",
-    "prec_r",
-    "recall",
-    "recall_r",
-    "faith",
-    "faith_r",
+    "acc",
+    "acc_j",
+    "ref",
+    "ref_j",
+    "inc",
+    "inc_j",
 )
 
-_WIDTHS: tuple[int, ...] = (20, 3, 8, 8, 8, 9, 6, 7, 6, 7, 8, 7, 7)
+_WIDTHS: tuple[int, ...] = (20, 3, 8, 8, 8, 9, 6, 6, 6, 6, 6, 6, 6)
 
 
 def format_summary(summary: Mapping[str, Any]) -> str:
     """The ONE console table over the summary dict, matching the summary CSV's
-    column set (ASCII-safe): deterministic rates and judged means render as
-    percentages with their coverage counts beside them; an absent rate or a
-    `--judge none` round reads `-`/0 — never a zero masquerading as judged."""
+    column set (ASCII-safe): deterministic rates and the three Answer Verdict
+    rates render as percentages with their judged counts beside them; an absent
+    rate or a `--judge none` round reads `-`/0 — never a zero masquerading as
+    judged, and no second block or combined score."""
     header = (
         f"== eval summary — config={summary['config']} | mode={summary['mode']} "
         f"| top_k={summary['top_k']} | csv rows: {summary['rows']} =="

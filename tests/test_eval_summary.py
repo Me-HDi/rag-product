@@ -1,22 +1,46 @@
-"""The summary surfaces (ticket 04): the human summary CSV, the ONE console table.
+"""The summary surfaces (ticket 05): the human summary CSV, the ONE console table,
+and the judged block's aggregation.
 
 Pure renderer tests on hand-built summary dicts — the exact dict shapes the
-runner's passes write (the deterministic block + the judged block merged under
-`judge` when a judged pass ran). Cell values are hand-computed literals, so a
+runner's passes write (the deterministic block + the Answer Verdict `judge`
+block when a judged pass ran). Cell values are hand-computed literals, so a
 renderer cannot pass by recomputing itself. The seam-level tests live with the
 runner (tests/test_eval.py) and the judged pass (tests/test_judging.py); here
-the renderer's own shapes are the seam.
+the renderer's and aggregator's own shapes are the seam.
 """
 
 import csv
+import json
+
+import pytest
 
 from rag_core import eval_summary
 
 
+def verdict_group(*, correct: int, incorrect: int, refusal: int, na: int) -> dict:
+    """One `judge` group entry with hand-computed values (literal shape check)."""
+    judged = correct + incorrect + refusal
+
+    def rate(count: int) -> float | None:
+        return count / judged if judged else None
+
+    return {
+        "answer_verdict": {
+            "correct": correct,
+            "incorrect": incorrect,
+            "refusal": refusal,
+            "na": na,
+        },
+        "accuracy": {"rate": rate(correct), "judged": judged, "na": na},
+        "refusal_rate": {"rate": rate(refusal), "judged": judged, "na": na},
+        "incorrect_rate": {"rate": rate(incorrect), "judged": judged, "na": na},
+    }
+
+
 def judged_round_summary() -> dict:
-    """The ONE summary dict mid-judgment: deterministic block plus the judged
-    block under `judge` — judged so far: the domain-relevant row only (the
-    other two types are judged-later groups the renderer must absent-mark)."""
+    """The ONE summary dict mid-judgment: deterministic block plus the Answer
+    Verdict `judge` block — two types judged, the third not yet (a partial
+    pass), so the renderer must absent-mark the unjudged group."""
     return {
         "config": "testcfg",
         "mode": "dense",
@@ -69,54 +93,46 @@ def judged_round_summary() -> dict:
             "numeric_na": 1,
         },
         "judge": {
-            "rows": 1,
             "by_question_type": {
-                "domain-relevant": {
-                    "faithfulness": {"mean": 0.8, "ranked": 1, "na": 0},
-                    "answer_precision": {"mean": 0.4, "ranked": 1, "na": 0},
-                    "answer_recall": {"mean": 1.0, "ranked": 1, "na": 0},
-                    "context_replay": {"exact": 1, "set": 0, "drift": 0},
-                },
+                "domain-relevant": verdict_group(
+                    correct=1, incorrect=0, refusal=0, na=0
+                ),
+                "metrics-generated": verdict_group(
+                    correct=0, incorrect=0, refusal=1, na=0
+                ),
             },
-            "overall": {
-                "faithfulness": {"mean": 0.8, "ranked": 1, "na": 0},
-                "answer_precision": {"mean": 0.4, "ranked": 1, "na": 0},
-                "answer_recall": {"mean": 1.0, "ranked": 1, "na": 0},
-                "context_replay": {"exact": 1, "set": 0, "drift": 0},
-            },
+            "overall": verdict_group(correct=1, incorrect=0, refusal=1, na=1),
         },
     }
 
 
 def none_round_summary() -> dict:
-    """The NONE-round shape (ticket 02: a deterministic-only round rewrites the
-    summary WITHOUT a `judge` key): same deterministic block, judged absent."""
+    """The `--judge none` shape: a deterministic-only round rewrites the summary
+    WITHOUT a `judge` key — the judged columns must read absent, never zero."""
     summary = judged_round_summary()
     del summary["judge"]
     return summary
 
 
 def write(tmp_path, summary) -> list[dict]:
-    """write_summary_csv through the path helper, then the read back rows."""
+    """write_summary_csv through the path helper, then read the rows back."""
     path = eval_summary.summary_csv_path(tmp_path, "testcfg", "dense")
     eval_summary.write_summary_csv(path, summary)
     with path.open(encoding="utf-8", newline="") as source:
         return list(csv.DictReader(source))
 
 
-def test_verdict_vocabulary_and_metric_name_have_one_owner():
-    """The three verdicts in glossary order and the judged metric's name live
-    beside `JUDGED_METRICS`; the prompt, the judge file, the report, and both
-    summary renderers import them instead of restating a literal."""
+def test_verdict_vocabulary_metric_name_and_judged_tuple_have_one_owner():
+    """The three verdicts in glossary order, the one judged metric's name, and
+    the one-metric tuple live in `eval_summary` (spec: one owner per shape)."""
     assert eval_summary.VERDICTS == ("correct", "incorrect", "refusal")
     assert eval_summary.ANSWER_VERDICT_METRIC == "answer_verdict"
+    assert eval_summary.JUDGED_METRICS == (eval_summary.ANSWER_VERDICT_METRIC,)
 
 
-def test_summary_columns_follow_the_contract_order():
-    """The ticket's column contract, exact and ordered: one determinstic metric
-    family (n everywhere, filing/any_pg/all_pg Rates covered by n), then each
-    mean whose coverage IS a count (page_mrr + the three judged) followed by
-    its paired `*_ranked` coverage column."""
+def test_summary_columns_are_the_ticket_contract_exactly():
+    """The summary CSV's exact, ordered columns: the deterministic block, then
+    each of the three rates followed by its judged denominator."""
     assert eval_summary.SUMMARY_COLUMNS == (
         "question_type",
         "n",
@@ -125,20 +141,19 @@ def test_summary_columns_follow_the_contract_order():
         "all_pg",
         "page_mrr",
         "page_mrr_ranked",
-        "answer_precision",
-        "answer_precision_ranked",
-        "answer_recall",
-        "answer_recall_ranked",
-        "faithfulness",
-        "faithfulness_ranked",
+        "accuracy",
+        "accuracy_judged",
+        "refusal_rate",
+        "refusal_rate_judged",
+        "incorrect_rate",
+        "incorrect_rate_judged",
     )
 
 
 def test_write_summary_csv_renders_one_row_per_type_plus_overall(tmp_path):
     """Judged round: a row per Question type (sorted) + `overall` last; every
-    metric mean to 4dp with its paired coverage count beside; judged cells run
-    over finite judged cells only — the judged-so-far type full, the others
-    absent-marked."""
+    rate at 4dp followed by its judged denominator; the unjudged group reads
+    n-a / 0."""
     rows = write(tmp_path, judged_round_summary())
 
     assert [row["question_type"] for row in rows] == [
@@ -147,6 +162,8 @@ def test_write_summary_csv_renders_one_row_per_type_plus_overall(tmp_path):
         "novel-generated",
         "overall",
     ]
+    assert list(rows[0]) == list(eval_summary.SUMMARY_COLUMNS)  # exact order
+
     overall = rows[-1]
     assert overall["n"] == "3"
     assert overall["filing"] == "1.0000"
@@ -154,38 +171,46 @@ def test_write_summary_csv_renders_one_row_per_type_plus_overall(tmp_path):
     assert overall["all_pg"] == "0.3333"  # 1 of 3
     assert overall["page_mrr"] == "0.7500"  # mean of the two ranked rows
     assert overall["page_mrr_ranked"] == "2"
-    assert overall["answer_precision"] == "0.4000"
-    assert overall["answer_precision_ranked"] == "1"
-    assert overall["answer_recall"] == "1.0000"
-    assert overall["answer_recall_ranked"] == "1"
-    assert overall["faithfulness"] == "0.8000"
-    assert overall["faithfulness_ranked"] == "1"
+    assert overall["accuracy"] == "0.5000"  # 1 correct / 2 judged
+    assert overall["accuracy_judged"] == "2"
+    assert overall["refusal_rate"] == "0.5000"  # 1 refusal / 2 judged
+    assert overall["refusal_rate_judged"] == "2"
+    assert overall["incorrect_rate"] == "0.0000"  # 0 incorrect / 2 judged
+    assert overall["incorrect_rate_judged"] == "2"
 
-    judged_type = rows[0]
-    assert judged_type["n"] == "1"
-    assert judged_type["page_mrr"] == "0.5000" and judged_type["page_mrr_ranked"] == "1"
-    assert (
-        judged_type["answer_precision"] == "0.4000"
-        and judged_type["answer_precision_ranked"] == "1"
-    )
+    corrected = rows[0]  # domain-relevant: its one row was judged correct
+    assert corrected["n"] == "1"
+    assert corrected["accuracy"] == "1.0000" and corrected["accuracy_judged"] == "1"
+    assert corrected["refusal_rate"] == "0.0000"
+    assert corrected["refusal_rate_judged"] == "1"
+    assert corrected["incorrect_rate"] == "0.0000"
+    assert corrected["incorrect_rate_judged"] == "1"
 
-    unjudged_type = rows[2]  # novel-generated: no judged rows yet for it
-    assert unjudged_type["page_mrr"] == "n-a" and unjudged_type["page_mrr_ranked"] == "0"
-    assert unjudged_type["answer_precision"] == "n-a"
-    assert unjudged_type["answer_precision_ranked"] == "0"
+    refused = rows[1]  # metrics-generated: its one row was judged a refusal
+    assert refused["accuracy"] == "0.0000" and refused["accuracy_judged"] == "1"
+    assert refused["refusal_rate"] == "1.0000"
+    assert refused["refusal_rate_judged"] == "1"
+
+    unjudged = rows[2]  # novel-generated: no verdict yet for it
+    assert unjudged["n"] == "1"
+    assert unjudged["page_mrr"] == "n-a" and unjudged["page_mrr_ranked"] == "0"
+    for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
+        assert unjudged[metric] == "n-a"  # absent rate, never a zero
+        assert unjudged[f"{metric}_judged"] == "0"  # no fake denominator
 
 
 def test_write_summary_csv_marks_judged_columns_absent_on_a_none_round(tmp_path):
-    """--judge none (no `judge` block on the dict): the judged means read n-a
-    and their coverage counts read 0 — absent-but-marked, NEVER zeroes."""
+    """--judge none (no `judge` block): every rate reads n-a and its denominator
+    reads 0 — absent-but-marked, NEVER a zero rate."""
     rows = write(tmp_path, none_round_summary())
 
     assert len(rows) == 4
     for row in rows:
-        for metric in ("answer_precision", "answer_recall", "faithfulness"):
+        assert row["n"] == "1" or row["question_type"] == "overall"
+        for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
             assert row[metric] == "n-a"
-            assert row[f"{metric}_ranked"] == "0"
-    # deterministic columns behave exactly as today
+            assert row[f"{metric}_judged"] == "0"
+    # deterministic columns behave exactly as before the verdict block
     overall = rows[-1]
     assert overall["n"] == "3" and overall["filing"] == "1.0000"
     assert overall["page_mrr"] == "0.7500" and overall["page_mrr_ranked"] == "2"
@@ -197,15 +222,152 @@ def test_write_summary_csv_is_a_derived_surface_rewritten_fresh(tmp_path):
     write(tmp_path, none_round_summary())
     rows = write(tmp_path, judged_round_summary())
     assert len(rows) == 4
-    overall = rows[-1]
-    assert overall["answer_precision"] == "0.4000"  # the judged state now renders
+    assert rows[-1]["accuracy"] == "0.5000"  # the judged state now renders
+
+
+# --- the judged block: verdict counts, denominators, na -----------------------
+
+
+def ledger_row(fid: str, question_type: str, *, mode: str = "dense") -> dict:
+    return {"financebench_id": fid, "mode": mode, "type": question_type}
+
+
+def judge_row(fid: str, verdict: str, *, mode: str = "dense") -> dict:
+    return {"financebench_id": fid, "mode": mode, "answer_verdict": verdict}
+
+
+def test_judge_block_carries_verdict_counts_and_three_rates_per_group():
+    """The canonical JSON's `judge` block: the three verdict counts, the n-a
+    count, and each rate's judged/na counts — per Question type and overall."""
+    rows = [
+        ledger_row("f1", "domain-relevant"),
+        ledger_row("f2", "domain-relevant"),
+        ledger_row("f3", "metrics-generated"),
+        ledger_row("f4", "metrics-generated"),
+        ledger_row("f5", "novel-generated"),
+    ]
+    judge_rows = [
+        judge_row("f1", "correct"),
+        judge_row("f2", "incorrect"),
+        judge_row("f3", "refusal"),
+        judge_row("f4", "n-a"),
+    ]
+
+    block = eval_summary.judge_block(rows, judge_rows)
+
+    assert block["by_question_type"]["domain-relevant"] == {
+        "answer_verdict": {"correct": 1, "incorrect": 1, "refusal": 0, "na": 0},
+        "accuracy": {"rate": 0.5, "judged": 2, "na": 0},
+        "refusal_rate": {"rate": 0.0, "judged": 2, "na": 0},
+        "incorrect_rate": {"rate": 0.5, "judged": 2, "na": 0},
+    }
+    assert block["by_question_type"]["metrics-generated"]["answer_verdict"] == {
+        "correct": 0,
+        "incorrect": 0,
+        "refusal": 1,
+        "na": 1,
+    }
+    assert block["by_question_type"]["metrics-generated"]["accuracy"] == {
+        "rate": 0.0,
+        "judged": 1,
+        "na": 1,
+    }
+    assert block["overall"] == {
+        "answer_verdict": {"correct": 1, "incorrect": 1, "refusal": 1, "na": 2},
+        "accuracy": {"rate": 1 / 3, "judged": 3, "na": 2},
+        "refusal_rate": {"rate": 1 / 3, "judged": 3, "na": 2},
+        "incorrect_rate": {"rate": 1 / 3, "judged": 3, "na": 2},
+    }
+
+
+def test_judge_block_rates_share_one_denominator_and_sum_to_one():
+    rows = [ledger_row(f"f{index}", "domain-relevant") for index in range(5)]
+    judge_rows = [
+        judge_row("f0", "correct"),
+        judge_row("f1", "incorrect"),
+        judge_row("f2", "refusal"),
+        judge_row("f3", "correct"),
+        judge_row("f4", "n-a"),
+    ]
+
+    overall = eval_summary.judge_block(rows, judge_rows)["overall"]
+    judged = overall["answer_verdict"]["correct"] + (
+        overall["answer_verdict"]["incorrect"] + overall["answer_verdict"]["refusal"]
+    )
+    assert overall["answer_verdict"]["na"] == 1
+    assert overall["accuracy"]["judged"] == judged == 4
+    assert overall["refusal_rate"]["judged"] == judged
+    assert overall["incorrect_rate"]["judged"] == judged
+    assert (
+        overall["accuracy"]["rate"]
+        + overall["refusal_rate"]["rate"]
+        + overall["incorrect_rate"]["rate"]
+    ) == pytest.approx(1.0)
+
+
+def test_judge_block_every_rate_is_null_and_na_counts_the_group_when_unjudged():
+    """judged == 0: the three rates are null (not zero) and every non-verdict
+    row counts in `na`."""
+    block = eval_summary.judge_block(
+        [ledger_row("f1", "novel-generated")], []
+    )["overall"]
+
+    assert block["answer_verdict"] == {
+        "correct": 0,
+        "incorrect": 0,
+        "refusal": 0,
+        "na": 1,
+    }
+    for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
+        assert block[metric] == {"rate": None, "judged": 0, "na": 1}
+
+
+def test_judge_block_joins_on_id_and_mode_and_ignores_stray_judge_rows():
+    """Only a ledger row's own (financebench_id, mode) verdict counts; a judge
+    row for another mode or an offline id is not invented into the group."""
+    rows = [ledger_row("f1", "domain-relevant")]
+    judge_rows = [
+        judge_row("f1", "correct", mode="hybrid"),  # wrong mode: no verdict here
+        judge_row("f_offline", "refusal"),  # absent from the ledger: ignored
+    ]
+    overall = eval_summary.judge_block(rows, judge_rows)["overall"]
+    assert overall["answer_verdict"] == {
+        "correct": 0,
+        "incorrect": 0,
+        "refusal": 0,
+        "na": 1,
+    }
+    assert overall["accuracy"] == {"rate": None, "judged": 0, "na": 1}
+
+
+def test_no_retired_metric_name_or_combined_score_on_any_surface(tmp_path):
+    """The judged block replaces the claim-level names everywhere; no surface
+    prints a single combined score."""
+    summary = judged_round_summary()
+    rows = write(tmp_path, summary)
+    surfaces = (
+        json.dumps(summary),
+        json.dumps(rows),
+        eval_summary.format_summary(summary),
+        " ".join(eval_summary.SUMMARY_COLUMNS),
+    )
+    for text in surfaces:
+        for retired in (
+            "answer_precision",
+            "answer_recall",
+            "faithfulness",
+            "context_replay",
+        ):
+            assert retired not in text
+        assert "combined" not in text
+        assert "score" not in text.lower()
 
 
 # --- the ONE console table ------------------------------------------------------
 
 # The console's column aliases (independent map in the test): the SAME column
 # set as the summary CSV, rendered ASCII-short the way the repo's console
-# already aliases (numeric_match → numeric in the pre-retool table).
+# already aliases (page_mrr_ranked -> mrr_r).
 CONSOLE_ALIASES = {
     "n": "n",
     "filing": "filing",
@@ -213,12 +375,12 @@ CONSOLE_ALIASES = {
     "all_pg": "all_pg",
     "page_mrr": "page_mrr",
     "page_mrr_ranked": "mrr_r",
-    "answer_precision": "prec",
-    "answer_precision_ranked": "prec_r",
-    "answer_recall": "recall",
-    "answer_recall_ranked": "recall_r",
-    "faithfulness": "faith",
-    "faithfulness_ranked": "faith_r",
+    "accuracy": "acc",
+    "accuracy_judged": "acc_j",
+    "refusal_rate": "ref",
+    "refusal_rate_judged": "ref_j",
+    "incorrect_rate": "inc",
+    "incorrect_rate_judged": "inc_j",
 }
 
 
@@ -242,9 +404,15 @@ def test_format_summary_header_carries_the_csv_column_set_in_order():
     assert header == expected
 
 
-def test_format_summary_renders_judged_round_values_without_a_side_block():
-    """Judged round: one row per type + overall, judged means rendered beside
-    their coverage counts (the judged console lines are GONE as a block)."""
+def test_format_summary_is_one_table_with_no_second_block():
+    text = eval_summary.format_summary(judged_round_summary())
+    assert text.count("== eval summary") == 1
+    assert "== judge" not in text  # the old judged side block is dead
+
+
+def test_format_summary_renders_the_three_rates_with_their_denominators():
+    """Judged round: one row per type + overall; each rate as a percentage
+    followed by its judged count; the unjudged group reads `-`/0."""
     header, body = console_rows(judged_round_summary())
 
     assert [row[0] for row in body] == [
@@ -260,29 +428,32 @@ def test_format_summary_renders_judged_round_values_without_a_side_block():
     assert overall["filing"] == "100.0%" and overall["any_pg"] == "66.7%"
     assert overall["all_pg"] == "33.3%"
     assert overall["page_mrr"] == "0.7500" and overall["mrr_r"] == "2"
-    assert overall["prec"] == "40.0%" and overall["prec_r"] == "1"
-    assert overall["recall"] == "100.0%" and overall["recall_r"] == "1"
-    assert overall["faith"] == "80.0%" and overall["faith_r"] == "1"
+    assert overall["acc"] == "50.0%" and overall["acc_j"] == "2"
+    assert overall["ref"] == "50.0%" and overall["ref_j"] == "2"
+    assert overall["inc"] == "0.0%" and overall["inc_j"] == "2"
 
-    judged = dict(zip(header, body[0]))
-    assert judged["page_mrr"] == "0.5000" and judged["mrr_r"] == "1"
-    assert judged["faith"] == "80.0%" and judged["faith_r"] == "1"
+    refused = dict(zip(header, body[1]))
+    assert refused["acc"] == "0.0%" and refused["acc_j"] == "1"
+    assert refused["ref"] == "100.0%" and refused["ref_j"] == "1"
 
     unjudged = dict(zip(header, body[2]))
     assert unjudged["page_mrr"] == "-" and unjudged["mrr_r"] == "0"
-    assert unjudged["prec"] == "-" and unjudged["prec_r"] == "0"
+    for column in ("acc", "ref", "inc"):
+        assert unjudged[column] == "-"  # absent, never a zero rate
+    for column in ("acc_j", "ref_j", "inc_j"):
+        assert unjudged[column] == "0"
 
 
 def test_format_summary_marks_judged_columns_absent_never_zero_on_none_round():
-    """--judge none: judged means read `-` and their counts read 0 — the judged
-    columns are absent-but-marked, never rendered as zero rates."""
+    """--judge none: every judged rate reads `-` and its denominator reads 0 —
+    absent-but-marked, never rendered as zero rates."""
     header, body = console_rows(none_round_summary())
 
     for row in body:
         cells = dict(zip(header, row))
-        for column in ("prec", "recall", "faith"):
+        for column in ("acc", "ref", "inc"):
             assert cells[column] == "-"
-        for column in ("prec_r", "recall_r", "faith_r"):
-            assert cells[column] == "0"  # nothing judged; deterministic counts keep their values
+        for column in ("acc_j", "ref_j", "inc_j"):
+            assert cells[column] == "0"
     overall = dict(zip(header, body[-1]))
     assert overall["page_mrr"] == "0.7500" and overall["mrr_r"] == "2"

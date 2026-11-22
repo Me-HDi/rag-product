@@ -854,25 +854,69 @@ def test_judge_manifest_reports_rows_refusal_and_drops_the_replay_vocabulary(tmp
     assert "context_replay" not in json.dumps(manifest)
 
 
-def test_judged_pass_writes_no_judged_summary_block_or_retired_metric_name(tmp_path):
-    """Ticket 03's interim: the judged pass stops re-rendering the judged summary
-    surfaces (ticket 05 owns them), so the deterministic summary stays clean and
-    no retired metric name or fake zero is written by the judged pass."""
-    run_full(tmp_path, judge=FakeJudge())
+def test_judged_pass_writes_the_three_rates_and_no_retired_metric_name(tmp_path):
+    """Ticket 05: the judged pass re-renders both summary surfaces from the ONE
+    dict — the verdict counts and the three rates with their judged counts. No
+    retired metric name and no single combined score rides any surface."""
+    outcome = run_full(tmp_path, judge=FakeJudge())
 
     results = tmp_path / "results" / "eval"
     summary_text = (results / "testcfg_dense_summary.json").read_text(encoding="utf-8")
-    assert "judge" not in json.loads(summary_text)
-    manifest_text = (results / "testcfg_dense_judge_manifest.json").read_text(encoding="utf-8")
-    for retired in (
-        "faithfulness",
-        "answer_precision",
-        "answer_recall",
-        "context_replay",
-        "rows_drift",
-    ):
-        assert retired not in summary_text
-        assert retired not in manifest_text
+    summary = json.loads(summary_text)
+    block = summary["judge"]["overall"]
+    assert block["answer_verdict"] == {
+        "correct": 3,
+        "incorrect": 0,
+        "refusal": 0,
+        "na": 0,
+    }
+    assert block["accuracy"] == {"rate": 1.0, "judged": 3, "na": 0}
+    assert block["refusal_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
+    assert block["incorrect_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
+    assert (
+        block["accuracy"]["rate"]
+        + block["refusal_rate"]["rate"]
+        + block["incorrect_rate"]["rate"]
+    ) == pytest.approx(1.0)
+
+    summary_csv = (results / "testcfg_dense_summary.csv").read_text(encoding="utf-8")
+    overall = list(csv.DictReader(summary_csv.splitlines()))[-1]
+    assert overall["accuracy"] == "1.0000" and overall["accuracy_judged"] == "3"
+    assert overall["refusal_rate"] == "0.0000" and overall["refusal_rate_judged"] == "3"
+    assert overall["incorrect_rate"] == "0.0000" and overall["incorrect_rate_judged"] == "3"
+
+    record = outcome["runs"][0]["judge"]
+    assert record["summary"] == str(results / "testcfg_dense_summary.json")
+    assert record["summary_csv"] == str(results / "testcfg_dense_summary.csv")
+
+    manifest_text = (results / "testcfg_dense_judge_manifest.json").read_text(
+        encoding="utf-8"
+    )
+    for text in (summary_text, summary_csv, manifest_text):
+        for retired in (
+            "faithfulness",
+            "answer_precision",
+            "answer_recall",
+            "context_replay",
+            "rows_drift",
+        ):
+            assert retired not in text
+        assert "score" not in text.lower()
+
+
+def test_judged_rerun_keeps_the_summary_block_with_zero_judge_calls(tmp_path):
+    """A no-op rerun rewrites the deterministic summary first; the judged pass
+    must restore its `judge` block from the existing judge file (0 calls)."""
+    run_full(tmp_path, judge=FakeJudge())
+    fresh = FakeJudge()
+    run_full(tmp_path, judge=fresh)
+
+    results = tmp_path / "results" / "eval"
+    summary = json.loads(
+        (results / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )
+    assert summary["judge"]["overall"]["answer_verdict"]["correct"] == 3
+    assert fresh.calls == 0
 
 
 def test_run_judge_record_never_carries_key_material(tmp_path):
