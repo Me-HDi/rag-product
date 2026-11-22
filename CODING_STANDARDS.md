@@ -12,7 +12,7 @@ The eval artifacts split in two: append-only sources of truth — the ledger CSV
 
 ## n-a is data
 
-A surface renders honestly at every staging state: a metric whose event has not happened yet — un-answered, un-judged, replay-gated, stopped by quota — reads `n-a` wherever it appears, and `n-a` never becomes zero, `None`, a hidden column, or an error. Precedent: the judged cells in the report CSV render `n-a` before a judge pass reaches the row, and a judge-error row parks its replay verdict as `n-a`. Check: a new column or JSON key names its not-yet state; an empty string or NaN sneaking into that slot is a finding.
+A surface renders honestly at every staging state: a metric whose event has not happened yet — un-answered, un-judged, stopped by quota — reads `n-a` wherever it appears, and `n-a` never becomes zero, `None`, a hidden column, or an error. Precedent: the report CSV's verdict cell renders `n-a` before a judge pass reaches the row, and a judge-error row parks its verdict as `n-a`. Check: a new column or JSON key names its not-yet state; an empty string or NaN sneaking into that slot is a finding.
 
 ## Offline tests mirror real protocol shapes
 

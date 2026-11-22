@@ -5,9 +5,9 @@ end-to-end slice whose retrieval and answer quality can be measured deterministi
 Filings (the greedy top-20 doc-selection list, covering 74 of the open set's 150 Questions)
 parsed, chunked, and indexed into one Qdrant collection per embedding model behind the
 `docs_active` alias; retrieval and answering through three small CLIs; numeric questions
-answer with units and a brief calculation; a deterministic metric suite plus a judged
-answer-quality suite (faithfulness, answer precision, answer recall) over the config's
-own judge endpoint; the dense-mode eval run is marked as the official baseline-to-beat
+answer with units and a brief calculation; a deterministic retrieval metric suite plus one
+judged Answer Verdict per answered row (`correct`, `incorrect`, or `refusal`) over the
+config's own judge endpoint; the dense-mode eval run is marked as the official baseline-to-beat
 only when an operator runs it with `--mark-baseline`. Every model
 dependency (chat LLM, embeddings, reranker, judge) sits behind a small interface whose
 provider, base_url, model, and key come only from config/env — no provider names in pipeline
@@ -35,8 +35,10 @@ rag_core/          the package: all pipeline logic, zero provider names
   llm.py           chat adapter (OpenAI-compatible, temperature pinned at 0, ADR-0002 retries)
   prompts.py       numbered sources, [n] citations, numeric + insufficiency rules (pure functions)
   pipeline.py      answer(question, config): retrieve → (rerank) → prompt → generate → artifacts
-  eval.py          the eval runner: resumable CSV, type-broken summary, baseline marking
-  judging.py       the judged answer metrics (faithfulness, answer precision, answer recall) + the judge client over eval.judge_llm ONLY
+  eval.py          the eval runner: resumable ledger, type-broken summary, baseline marking
+  eval_summary.py  the summary dict's judged block and its CSV/console renderers
+  reporting.py     the per-Question report: ledger x judge-file join, rebuilt every round
+  judging.py       the judged Answer Verdict pass (correct / incorrect / refusal per row) + the judge client over eval.judge_llm ONLY
   page_offset.py   the gold-page-offset probe logic
   interfaces.py    LLM / Embeddings / Retriever / Reranker seams (the only provider seams)
   logging_setup.py structured per-stage JSONL logs
@@ -50,8 +52,8 @@ configs/
   docs_20.txt      the committed 20-Filing doc-selection list
   secrets.example.yaml   template shape for configs/secrets.yaml (git-ignored, never committed)
 results/          run artifacts (per-directory listing under Data lifecycle)
-tests/            pytest suite (392 tests, offline)
-docs/adr/         0001 provider-agnostic endpoints · 0002 retry policy · 0003 embeddings supersedence · 0004 answer-level judged metrics
+tests/            pytest suite (400 tests, offline)
+docs/adr/         0001 provider-agnostic endpoints · 0002 retry policy · 0003 embeddings supersedence · 0004 answer-level judged metrics (superseded by 0006) · 0005 contextual chunk headers · 0006 Answer Verdict replaces the claim-level suite
 ```
 
 Data-boundary note: `data/` (FinanceBench JSONLs, PDFs, caches, `eval_set.json`) is
@@ -150,11 +152,11 @@ uv run python -m apps.cli ask "Is CVS Health a capital-intensive business based 
 |  | `--limit N` | none | Cap the Question count — head of the stable id order, deterministic, never random. |
 |  | `--ids-file PATH` | none | Committed id list (one financebench_id per line, `#` comments); its order is the run order. Use it for paced passes (day samples). |
 |  | `--mark-baseline` | false | After the run, write `results/eval/baseline.json` marking THIS run's artifacts as the official baseline-to-beat. |
-|  | `--judge none\|dense\|hybrid\|both` | `both` | Which answered modes the judged pass scores (faithfulness, answer_precision, answer_recall) after their answer pass, over the config's OWN `eval.judge_llm` endpoint; appends a resumable per-(config, mode) judge sidecar CSV. `none` keeps the round deterministic-only (zero judge calls, no judged artifacts), `dense` / `hybrid` narrow the judged spend. A daily-quota 429 stops cleanly (exit stays 0); other transport failures exit non-zero. |
+|  | `--judge none\|dense\|hybrid\|both` | `both` | Which answered modes get the judged Answer Verdict pass (one `correct` / `incorrect` / `refusal` per row) after their answer pass, over the config's OWN `eval.judge_llm` endpoint; appends a resumable per-(config, mode) judge sidecar CSV. `none` keeps the round deterministic-only (zero judge calls, no `judge` block in the summary, every report verdict `n-a`), `dense` / `hybrid` narrow the judged spend. A daily-quota 429 stops cleanly (exit stays 0); other transport failures exit non-zero. |
 |  | `--results-dir` | `results/eval` | Artifact directory. |
 
 Exit codes: 0 on a normal stop AND on the clean daily-quota 429 stop (rows + resume state
-kept); 1 when a transport error or judge error the backoff could not absorb ends the run.
+kept); 1 when a transport failure the backoff could not absorb ends an answer or judged pass.
 
 ```bash
 uv run python -m apps.eval run --config default --mode dense --mark-baseline
@@ -249,11 +251,9 @@ mismatch fails the run at boot, before a point exists.
 | `temperature` | `0` | PINNED (ragas's own default is 0.01; the judge never rides it). |
 | `retries` | `3` | ADR-0002 backoff on the judge transport. |
 | `timeout` | `60` → `90` | Seconds per judge request (raised in the overlay). |
-| `max_tokens` | `4096` → `8192` | The judge's own generation cap (the judged metrics' library default is 1024, which truncates structured JSON on real 10-K contexts). Raised 4096→8192 after a documented finding (2026-10-28): the cohere judge REASONS on large faithfulness prompts and burns the whole cap on its reasoning trace (`finish_reason='length'`, content `None` → judge-error rows); 8192 gives the JSON headroom after the trace. Re-probe one parked row before spending a window (if the judge 400s on 8192, revert to 4096). |
-| `atomicity` | unset (library default `low`) | OPTIONAL claim-decomposition granularity for `answer_precision` / `answer_recall`: `low` (fewer, broader claims) or `high` (more atomic claims). Library default `low`; raises claim-decomposition call spend at `high`. |
-| `coverage` | unset (library default `low`) | OPTIONAL coverage depth for `answer_precision` / `answer_recall`: `low` (partial) or `high` (comprehensive). Library default `low`; raises call spend at `high`. |
+| `max_tokens` | `4096` → `8192` | The judge's own generation cap (ragas's library default is 1024, which truncates the structured JSON on real 10-K contexts). Raised 4096→8192 after a documented finding (2026-10-28): the cohere judge REASONS on large judge prompts and burns the whole cap on its reasoning trace (`finish_reason='length'`, content `None` → judge-error rows); 8192 gives the JSON headroom after the trace. Re-probe one parked row before spending a window (if the judge 400s on 8192, revert to 4096). |
 
-`eval.embeddings` — present but UNUSED by the judged suite (which replays contexts offline and judges answer text directly).
+`eval.embeddings` — present but UNUSED: the verdict pass reads the stored answer and gold answer as text, never retrieved contexts.
 `eval.limit` — a null cap position in base; run caps are set per run with the CLI `--limit`
 flag (the runner does not read the config key).
 
@@ -283,7 +283,7 @@ Swap targets — decide FIRST which block moves:
 
 - `serving.llm` — answers change, embeddings do not. Nothing re-indexes; the judge is
   untouched (its own block).
-- `eval.judge_llm` — only the judged pass for that config's rows is affected (faithfulness, answer_precision, answer_recall); answers and the baseline stand.
+- `eval.judge_llm` — only the judged pass for that config's rows is affected (the Answer Verdicts and the three rates); answers and the Baseline stand.
 - `embeddings` — the ONE expensive change: it redefines the collection (next section).
 
 (a) **A different hosted OpenAI-compatible route.** Edit ONLY `base_url`, `model` and the
@@ -359,14 +359,17 @@ shrink); `--prune` with `--limit` is the explicit shrink override.
     (`run_dense_console.txt`, `run_hybrid_console.txt`), `stage_logs.jsonl`.
   - `results/eval/` — per-(config, mode) files: the append-only ledger CSV
     (`default_dense.csv`, `default_hybrid.csv`), a derived per-question report CSV
-    (`*_report.csv`), a judge sidecar CSV when the judged pass ran (`*_judge.csv`,
-    resumable like the ledger), a type-broken summary on *two* surfaces (`*_summary.json`
-    canonical plus the human `*_summary.csv`), cumulative manifests (`*_manifest.json` for
-    the deterministic pass and `*_judge_manifest.json` for the judged pass: config, models,
-    run records, request-count lower bounds), `baseline.json` only after an operator
-    `--mark-baseline` run (deliberately absent otherwise), the committed id lists
-    (`sample_day1.txt`, `sample_11_balanced.txt`, `ragas_subset_ids.txt`,
-    `ragas_smoke_ids_1row.txt`), stage logs.
+    (`*_report.csv`, rebuilt by joining the ledger with the judge file on
+    `(financebench_id, mode)`), a judge sidecar CSV when the judged pass ran
+    (`*_judge.csv`, one Answer Verdict per row, resumable like the ledger), the
+    type-broken summary on *two* surfaces (`*_summary.json` canonical plus the
+    human `*_summary.csv`: deterministic means and the three Answer Verdict rates,
+    each with its judged count), cumulative manifests (`*_manifest.json` for the
+    deterministic pass and `*_judge_manifest.json` for the judged pass: config,
+    models, run records, request-count lower bounds), `baseline.json` only after
+    an operator `--mark-baseline` run on a completed round (deliberately absent
+    otherwise; a partial judged round is refused), the committed id list
+    (`sample_11_balanced.txt`), stage logs.
 
 ## Measurement praxis
 
@@ -393,51 +396,56 @@ stands and page metrics below are interpreted in served-page space.
 | `any_gold_page_hit` | At least one gold page appears among the retrieved pages (per the confirmed offset). |
 | `all_gold_pages_hit` | EVERY gold page of the Question appears. |
 | `page_mrr` | Mean reciprocal rank of the best gold page among retrieved results. |
-| `numeric_match` | Detail column (not judged): numbers from answer vs. gold answer, 1% relative tolerance, units/rounding normalized; n-a when the answer took the insufficiency escape or the gold carries no number. Counted (applicable / n-a) in the summary, never as a fourth judged metric. |
+| `numeric_match` | Detail column (not judged): numbers from answer vs. gold answer, 1% relative tolerance, units/rounding normalized; n-a when the answer took the insufficiency escape or the gold carries no number. Counted (applicable / n-a) in the summary; it is a deterministic detail, not a judged metric. |
 
-**2b. Judged answer metrics (automatic pass, default `both` modes) — over the config's OWN
-`eval.judge_llm` endpoint, contexts replayed offline (zero embed calls):**
+**2b. The judged Answer Verdict (automatic pass, default `both` modes) — over the config's
+OWN `eval.judge_llm` endpoint, reading the stored answer and gold answer as text (zero
+retrieval calls):**
 
 | metric | meaning |
 |---|---|
-| `faithfulness` | Whether each claim in the answer is supported by the replayed retrieved context; n-a on rows whose contexts drifted (never judged against stale text), on insufficiency-escape rows, and on judge structural failures. |
-| `answer_precision` | Claim-level precision of the answer against the gold answer (answer claims supported by the gold). Judge never needs contexts, so a drift row still gets it. |
-| `answer_recall` | Claim-level recall against the gold answer (gold claims captured by the answer). Judge never needs contexts, so a drift row still gets it. |
+| `answer_verdict` | One judged class per row: `correct`, `incorrect`, or `refusal`; `n-a` when the row has no verdict (empty text or a judge error). A `refusal` is the answer declining the Question as asked; the ledger's `insufficient` flag is the CAUSE that writes the same verdict with zero judge calls. |
+| `accuracy` | `correct / judged`: the share of judged rows whose verdict is `correct`. A `refusal` counts against it. |
+| `refusal_rate` | `refusal / judged`: the share of judged rows whose verdict is `refusal`. |
+| `incorrect_rate` | `incorrect / judged`: the share of judged rows whose verdict is `incorrect`. |
 
-Judged cells read `n-a` in the derived report until that row's judgment exists, so a
-multi-window round stays readable mid-staging; drift rows show `answer_precision` /
-`answer_recall` with `faithfulness` `n-a`; insufficiency rows show all judged cells
-`n-a`. Every aggregate prints its coverage count next to its mean (small-n
-question types cannot masquerade as rates), and the summary CSV mirrors the
-console table exactly for the `n`, `filing`, `any_pg`, `all_pg`, `page_mrr`,
-`answer_precision`, `answer_recall`, `faithfulness` plus `*_ranked` columns.
+The three rates share one denominator (the rows with a verdict) and sum to 1 whenever it is
+non-zero. The report's verdict cell reads `n-a` until that row's judgment exists, so a
+multi-window round stays readable mid-staging; every aggregate prints its judged count and
+its `n-a` count beside it (a small denominator cannot masquerade as a rate). The summary
+CSV mirrors the console table exactly for the `n`, `filing`, `any_pg`, `all_pg`,
+`page_mrr`, `page_mrr_ranked`, `accuracy`, `accuracy_judged`, `refusal_rate`,
+`refusal_rate_judged`, `incorrect_rate`, `incorrect_rate_judged` columns.
 
 **3. The (new) dense baseline workflow.** `baseline.json` is NEVER written unless an
 operator runs a completed round with `--mark-baseline`; there is no live `baseline.json` in
 the results directory until then, and that absence is deliberate. A later run supersedes a
-marker only when its operator also passes the flag. The old measured numbers predate the
-new suite and live on in `git history` (the commits before the retool) rather than being
+marker only when its operator also passes the flag. The old judged numbers predate the new
+suite and live on in `git history` (the commits before the retool) rather than being
 re-quoted here as a baseline to beat; the new baseline is the first completed run of the
-11-question balanced sample in dense mode under `faithfulness`, `answer_precision`, and
-`answer_recall`, with the hybrid run as comparison. The first marked round records the
-whole artifact family (ledger CSV, judge sidecar, report CSV, both summary surfaces,
-manifest) and a metrics snapshot under the new names; `--mark-baseline` is written LAST,
-so a partial or `--judge none` round can become a marker only by explicit operator
-decision and records the judged metrics with absent means and zero counts when no
-judgments exist.
+11-question balanced sample in dense mode under the Answer Verdict, with the hybrid run as
+comparison. The marker records the whole artifact family (ledger CSV, judge file, report
+CSV, both summary surfaces, manifest) and a metrics snapshot: the deterministic `overall`
+block plus the `judge.overall` block verbatim. `--mark-baseline` is written LAST and
+refuses a stopped answer pass, a stopped judged pass, or a completed pass that still holds
+rows without a verdict; a completed `--judge none` round stays markable and records zero
+counts with every rate `null`.
 
 **4. The summary breaks down by question_type.** `*_summary.json` reports one overall block
 plus a `by_question_type` block over `domain-relevant` / `metrics-generated` /
 `novel-generated` — per-type means decide which retrieval strategy wins per category, not
-just on average.
+just on average. A judged round adds a `judge` block with the same two levels, so each
+Question type carries its own verdict counts and rates.
 
 **5. Request-budget pacing.** The active stack is the FREE tier: the daily quota is ONE
 shared pool (50/day) across all free models the three blocks draw from on run days. Runs
 answer + score row by row; when a daily-quota 429 arrives, the run stops cleanly with exit 0
 and every completed row is kept: rows are append-only resumable CSV rows keyed
 `(financebench_id, mode)` — a rerun re-answers only what is missing instead of re-billing.
-`--limit N` and `--ids-file PATH` pace a pass across days deterministically; retry/backoff
-absorbs burst 429s and transient 5xx within the configured `retries` budget (ADR-0002).
+The judged pass spends at most one call per row (zero on a flagged refusal), so a complete
+verdict pass over the 11-Question sample is at most 6 calls. `--limit N` and
+`--ids-file PATH` pace a pass across days deterministically; retry/backoff absorbs burst
+429s and transient 5xx within the configured `retries` budget (ADR-0002).
 
 ## Answer behaviors
 
@@ -470,30 +478,30 @@ it deliberately means: uncomment the commented compose service (TEI with
 overlay, then set `reranker.enabled: true` — reranked calls appear side by side with the
 baseline (never replacing it, per the measurement praxis).
 
-## Judged answer metrics — automatic pass, multi-window honest
+## The judged Answer Verdict — automatic pass, multi-window honest
 
 The judged pass is BUILT IN to `apps.eval run` (default `--judge both`) and runs after the
 answer passes, over the config's OWN `eval.judge_llm` block (the judge never couples to
-`serving.llm`). Judged metrics: `faithfulness`, `answer_precision`, `answer_recall`; see
-the table in Measurement praxis. Relevant to pacing:
+`serving.llm`). It writes one `answer_verdict` per row — `correct`, `incorrect`, or
+`refusal` — and the summary turns those verdicts into `accuracy`, `refusal_rate`, and
+`incorrect_rate`; see the table in Measurement praxis. Relevant to pacing:
 
-- The pass REPLAYS contexts offline from the stored ledger rows (zero embed calls) and
-  judges answer text directly; a row that replayed as `drift` still gets
-  `answer_precision` / `answer_recall`, only its `faithfulness` reads n-a.
-- Cost model: about 8 judge calls per judged row per mode at the default claim
-  decomposition (`1` faithfulness statement pass + claim extraction on both answer and
-  gold + per-claim verdicts), scaled by `atomicity`/`coverage` set to `high` and by
-  answer length. The free-pool daily quota is one shared pool across all three model
-  blocks on run days, so a full round stages across daily windows.
-- Rows append to a per-(config, mode) judge sidecar (`*_judge.csv`) keyed by
+- The pass is CSV-in / verdicts-out: it reads the ledger's stored answer (Citation markers
+  stripped) and its gold answer, and never touches retrieval, embeddings, or Qdrant. Each
+  row costs at most one judge call; a flagged refusal writes `refusal` with zero calls.
+- The free-pool daily quota is one shared pool across all three model blocks on run days,
+  so a full round stages across daily windows.
+- Rows append to a per-(config, mode) judge sidecar (`*_judge.csv`, exactly
+  `financebench_id, mode, config, question, type, answer_verdict`) keyed by
   `(financebench_id, mode)`; already-judged rows are skipped on every rerun, so each
   window is resumable. A daily-quota 429 stops the pass cleanly with exit 0 and leaves
-  the resume state (`remaining_ids`) in `*_judge_manifest.json`; other transport failures
+  the resume state (`remaining_fids`) in `*_judge_manifest.json`; other transport failures
   exit non-zero and surface real provider breakage.
-- Coverage honesty: insufficiency-escape rows and rows with empty expected text land as
-  n-a in every judged cell (counted, never scored as zero), and `--judge none` keeps
-  the whole round deterministic-only (zero judge calls, no judged artifacts, report all
-  judged cells n-a) for a cheap round or a bad quota day.
+- Honesty about missing verdicts: a row with empty stored/gold text or a judge error is recorded `n-a`
+  and counted, never scored as zero. A completed pass re-renders the summary's `judge`
+  block and both summary surfaces from the same dict; `--judge none` keeps the whole
+  round deterministic-only (zero judge calls, no `judge` block, every report verdict
+  `n-a`) for a cheap round or a bad quota day.
 - `--judge none|dense|hybrid|both` narrows where judged spend lands: `--mode hybrid
   --judge both` judges hybrid only; `--mode both --judge dense` judges dense only.
 
@@ -516,7 +524,7 @@ and the README section that documents it.
 
 ```bash
 uv sync                 # environment (Python >= 3.13)
-uv run pytest           # unit + seam suite: 394 tests, network-free, Qdrant-free
+uv run pytest           # unit + seam suite: 400 tests, network-free, Qdrant-free
 uv run ruff check       # lint (E, F, I; line length 100)
 ```
 
@@ -526,9 +534,10 @@ Citation, endpoint, retrieval mode), `docs/adr/0001-provider-agnostic-model-endp
 (the swap contract), `docs/adr/0002-transient-transport-failures-are-retried.md` (retry
 policy), `docs/adr/0003-milestone-1-embeddings-moved-to-the-hosted-free-route.md`
 (embeddings routing supersedence),
-`docs/adr/0004-answer-level-judged-metrics-replace-the-judged-retrieval-metrics.md`
-(judged retrieval metrics retired in favour of answer-level faithfulness / answer precision /
-answer recall; staged across daily quota windows). Tracker convention: milestone/issue markdown files live
+`docs/adr/0006-answer-verdict-replaces-the-claim-level-judged-suite.md`
+(the Answer Verdict replaces the claim-level suite; ADR-0004's judged-metric part is
+superseded, one judge call per answered Question, staged across daily quota windows).
+Tracker convention: milestone/issue markdown files live
 under `.scratch/rag-m1/issues/` (see `docs/agents/issue-tracker.md`).
 
 ---

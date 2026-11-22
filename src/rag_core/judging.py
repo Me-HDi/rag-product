@@ -95,7 +95,6 @@ from rag_core.eval_summary import (
     summary_csv_path,
     write_summary_csv,
 )
-from rag_core.interfaces import Chunk
 
 DEFAULT_RETRIES = 3  # burst-429 + transient-upstream retry budget (ADR-0002)
 DEFAULT_TIMEOUT = 60.0  # seconds per judge request
@@ -474,39 +473,6 @@ def judge_from_config(
         prompt=ANSWER_VERDICT_PROMPT,
     )
     return JudgeEngine(client=client, llm=llm, metric=metric)
-
-
-# --- context fingerprint replay (retained for ticket 07's deletion) ---------------
-
-
-def stored_pairs(row: Mapping[str, Any]) -> list[tuple[str, int]]:
-    """The ledger row's retrieval fingerprint: (doc_name, served page) pairs in
-    rank order (the `doc:page` ;-joined column the base CSV contract keeps).
-
-    Never called by the verdict pass; ticket 07 deletes this with the replay
-    machinery.
-    """
-    pairs: list[tuple[str, int]] = []
-    for item in str(row.get("retrieved_pages") or "").split(";"):
-        doc, _, page = item.rpartition(":")
-        if doc and page:
-            pairs.append((doc, int(page)))
-    return pairs
-
-
-def replay_class(chunks: Sequence[Chunk], row: Mapping[str, Any]) -> str:
-    """How replayed chunks compare with the ledger row's fingerprint.
-
-    Never called by the verdict pass (it reads no contexts); ticket 07 deletes
-    this with the replay machinery.
-    """
-    replay = [(str(chunk.doc_name), int(chunk.page)) for chunk in chunks]
-    stored = stored_pairs(row)
-    if replay == stored:
-        return "exact"
-    if sorted(replay) == sorted(stored):
-        return "set"
-    return "drift"
 
 
 # --- artifact mechanics: the judge file ---------------------------------------
