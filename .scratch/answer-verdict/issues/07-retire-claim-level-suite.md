@@ -12,7 +12,7 @@ This ticket is the last one for a reason: it deletes the only record of the reti
 
 **Blocked by:** 03 — The verdict pass — one judge call per answered Question; 04 — The report carries the verdict; 05 — Three rates, no single score; 06 — The Baseline marker under the new suite
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] No retired metric name or claim-decomposition knob survives in code, config, or the README.
 - [ ] The replay machinery and its replay vocabulary are gone from the judged path.
@@ -20,3 +20,7 @@ This ticket is the last one for a reason: it deletes the only record of the reti
 - [ ] The retired judge file, its manifest, the Baseline marker, and the stale old-contract derived artifacts are deleted from the results directory.
 - [ ] The ledgers and the id file remain, and no append-only source was rewritten.
 - [ ] Every metric name the README describes is a name the code writes.
+
+## Answer
+
+`stored_pairs`, `replay_class`, the `Chunk` import, and the replay/fingerprint vocabulary are gone from the judged path; the judged pass remains CSV-in / verdicts-out with no retriever parameter. `tests/test_judging_engine.py` was already deleted with ticket 03, and no replay or faithfulness test remains. The README's command, config, layout, metric, and measurement surfaces now describe only names the code writes; the `configs/m2-header1024.yaml` comment no longer names faithfulness, and `CODING_STANDARDS.md` no longer speaks of replay. After the integration suite passed (400 tests) and ruff was clean, the retired judge file, its manifest, `baseline.json`, and the six stale old-contract derived artifacts were deleted from `results/eval/`; the ledgers, deterministic manifests, `sample_11_balanced.txt`, and stage logs remain. Merged as `ec1f4da`.

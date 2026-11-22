@@ -16,7 +16,7 @@ The manifest run record renames `rows_insufficient` to `rows_refusal`, because a
 
 **Blocked by:** 02 — One owner for the verdict vocabulary
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] A judged pass writes one Answer Verdict per ledger row to the judge file, and a rerun of the same `(financebench_id, mode)` keys adds no rows.
 - [ ] A row whose `insufficient` is true records `refusal` with zero judge calls and no text validation.
@@ -29,3 +29,7 @@ The manifest run record renames `rows_insufficient` to `rows_refusal`, because a
 - [ ] The manifest run record reports `rows_refusal`, omits `rows_drift`, and keeps the judge-call, retry, and judge-error counts.
 - [ ] The prompt states the three verdict values, the four boundary rules, and the 1% relative tolerance, and uses exactly the three placeholders the metric formats.
 - [ ] The suite runs fully offline through a fake judge that returns the real protocol shape, including its rationale field.
+
+## Answer
+
+The judged pass writes one Answer Verdict per ledger row to `<config>_<mode>_judge.csv` (six columns, resumed by `(financebench_id, mode)`), using one ragas `DiscreteMetric` over the three verdicts. A flagged refusal writes `refusal` with zero calls and no text validation; an unflagged abstention judged `refusal` writes the same value. The judge receives the Question, gold answer, and Citation-stripped answer only — no retriever, embed cache, or Qdrant. An out-of-set value parks its row `n-a` as a judge error and the pass continues; a daily-quota 429 stops cleanly with exit 0, other transport failures exit non-zero. The manifest records `rows_refusal`, drops `rows_drift`, and keeps call/retry/error counts. The prompt states the values, four boundary rules, and the 1% tolerance with exactly three placeholders. The suite is offline through a fake judge returning the real `value`/`reason` shape. Merged as `c066c8f`.

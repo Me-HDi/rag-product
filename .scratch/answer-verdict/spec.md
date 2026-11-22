@@ -1,6 +1,6 @@
 # Spec: answer verdict — one three-class judged metric replaces the claim-level suite
 
-`Status: ready-for-agent`
+`Status: resolved`
 
 ## Problem Statement
 
@@ -373,3 +373,13 @@ daily-quota stop behaviour are reused unchanged.
   facing check is caught by the engine's own validation and parked as `n-a`.
 - **ragas telemetry** stays offline-silent exactly as today: the env flag is
   set before any ragas import, in `judging.py`.
+
+## Resolution
+
+Implemented on `feat/answer-verdict` as seven merged tickets (`6d9dfb2`, `cc38725`,
+`c066c8f`, `9a2260e`, `22b0d67`, `58ae30f`, `ec1f4da`). The offline suite passes at
+400 tests with ruff clean on the integration tip. The retired judged sources and the
+stale old-contract derived artifacts named under "Retire and delete" are gone from
+`results/eval/`; the ledgers, deterministic manifests, and id file remain. No live run
+is part of the change, so `baseline.json` stays absent until the operator marks a
+completed judged pass.

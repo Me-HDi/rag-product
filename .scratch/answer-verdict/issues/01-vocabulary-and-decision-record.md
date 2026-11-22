@@ -19,7 +19,7 @@ The coding-standards precedent sentence that cites the three retired entries is 
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] The glossary holds Answer Verdict, Accuracy, Refusal rate, and Incorrect rate, and no longer holds Faithfulness, Answer Precision, or Answer Recall.
 - [ ] The glossary states the three verdict values, states that a `refusal` counts against Accuracy, and separates `insufficient` (a cause) from `refusal` (a verdict).
@@ -27,3 +27,7 @@ The coding-standards precedent sentence that cites the three retired entries is 
 - [ ] ADR-0006 exists, records the trade-off (three interpretable rates and one judge call per Question, in exchange for losing claim-level partial credit), and states the part of ADR-0004 it supersedes.
 - [ ] ADR-0004 is unedited.
 - [ ] The coding-standards precedent sentence no longer cites a retired entry.
+
+## Answer
+
+`GLOSSARY.md` now holds Answer Verdict, Accuracy, Refusal rate, and Incorrect rate; the three claim-level entries are gone. The Baseline entry defines "beats the Baseline" as Accuracy up with the Incorrect rate not up, and separates `insufficient` (a cause) from `refusal` (a verdict). ADR-0006 records the replacement and supersedes the judged-metric part of ADR-0004 without editing ADR-0004; the coding-standards precedent now cites the new entries. Merged as `6d9dfb2`.

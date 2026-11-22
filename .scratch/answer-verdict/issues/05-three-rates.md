@@ -12,7 +12,7 @@ A `--judge none` round carries no `judge` block at all. No rate reads zero, beca
 
 **Blocked by:** 03 — The verdict pass — one judge call per answered Question
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] The summary CSV holds one row per Question type plus `overall`, with Accuracy, Refusal rate, and Incorrect rate each followed by its denominator column.
 - [ ] The summary JSON holds, per Question type and overall, the three verdict counts, the `n-a` count, and the three rates with their judged counts.
@@ -20,3 +20,7 @@ A `--judge none` round carries no `judge` block at all. No rate reads zero, beca
 - [ ] The console prints one table whose column set matches the summary CSV.
 - [ ] A `--judge none` round prints `n-a` for every rate, writes no `judge` block, and never prints a zero rate.
 - [ ] No surface prints a single combined score.
+
+## Answer
+
+The summary carries a `judge` block per Question type and overall: the three verdict counts, the `n-a` count, and `accuracy` / `refusal_rate` / `incorrect_rate` each as `{rate, judged, na}`. The three rates share `judged` and sum to 1 when it is non-zero. `SUMMARY_COLUMNS` pairs each rate with its judged count; the console prints one table with the same column set and no second block or combined score. A `--judge none` round writes no `judge` block, and both renderers show `n-a` / `-` rather than a zero rate. Merged as `22b0d67`.

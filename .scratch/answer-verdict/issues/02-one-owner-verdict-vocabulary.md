@@ -8,8 +8,12 @@ This ticket changes no behaviour. It is the prefactor that makes the metric swap
 
 **Blocked by:** 01 — Vocabulary and the decision record
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Exactly one module defines the verdict values and the judged-metric tuple; every other module imports them.
 - [ ] The Citation-marker pattern has one owner, and both the deterministic scorer and the judged pass import it from there.
 - [ ] The existing test suite passes unchanged, and no metric name, column, or artifact shape changes.
+
+## Answer
+
+`eval_summary.py` is the one owner: `VERDICTS = ("correct", "incorrect", "refusal")`, `ANSWER_VERDICT_METRIC`, and `JUDGED_METRICS = (ANSWER_VERDICT_METRIC,)`. The prompt, judge file, report, summary CSV, and console all import them. `prompts.CITATION_MARKERS` is the one Citation-pattern owner, imported by both the deterministic scorer and the judged pass (no import cycle). No behaviour or artifact shape changed. Merged as `cc38725`.
