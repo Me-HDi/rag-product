@@ -76,7 +76,7 @@ eval:
   #     non-deterministic and it may land on reasoning models. Free-tier daily quota is
   #     SHARED across free models (the same 50/day pool all blocks draw from on run days).
   #   - the ACTIVE cohere judge ALSO emits a reasoning trace (found 28 Oct, subset
-  #     window 2): on large faithfulness prompts its trace consumed the entire
+  #     window 2): on large judge prompts its trace consumed the entire
   #     4096 cap (finish_reason='length', content=None -> "EMPTY content"
   #     judge-error; 3 rows parked n-a). max_tokens raised to 8192 so the JSON
   #     fits after the trace; probe ONE parked row before spending a window

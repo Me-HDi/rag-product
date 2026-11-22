@@ -57,7 +57,7 @@ eval:
     retries: 3 # burst-429 + transient-upstream 5xx retry attempts (ADR-0002)
     timeout: 60 # seconds per judge request
     max_tokens: 4096 # the judge's OWN generation cap: ragas's 1024 default truncates real-context structured JSON
-  embeddings: # present but unused by the chosen ragas metrics this milestone
+  embeddings: # present but unused: the Answer Verdict judges text, never retrieved contexts
     provider: openai
     base_url: null
     model: null
