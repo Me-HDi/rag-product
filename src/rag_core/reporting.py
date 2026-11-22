@@ -1,26 +1,27 @@
-"""The per-question report CSV behind the eval command (ticket 03, spec).
+"""The per-question report CSV behind the eval command (spec answer-verdict).
 
 ONE derived artifact per (config, mode): `<config>_<mode>_report.csv` — a join
-of the two append-only sources of truth on the judged suite's resumability key
+of the two append-only sources of truth on the judged pass's resumability key
 `(financebench_id, mode)`: the deterministic ledger (`<config>_<mode>.csv`,
-carrying the retrieval metrics + answer details) and the judge sidecar
-(`<config>_<mode>_judge.csv`, carrying the three judged metrics + the replay
-verdict). The report is REWRITTEN in place every run and is never a source of
-truth: deleting it is always safe, the join rebuilds it from the sources alone.
+carrying the retrieval metrics + answer details) and the judge file
+(`<config>_<mode>_judge.csv`, carrying one Answer Verdict per row). The report
+is REWRITTEN in place every run and is never a source of truth: deleting it is
+always safe, the join rebuilds it from the sources alone.
 
 Column contract (spec Implementation Decisions, EXACT order): the deterministic
-retrieval metrics + the three judged metrics + the helpful detail columns; the
-ledger's `retrieved_docs` is deliberately dropped (doc names ride inside the
-`doc:page` pairs of `retrieved_pages`). The judged cells read `n-a` until the
-row's judged sidecar row exists, so the surface renders at every staging state:
+retrieval metrics + answer details, one `answer_verdict` cell, and Numeric
+match. The ledger's `retrieved_docs` is deliberately dropped (doc names ride
+inside the `doc:page` pairs of `retrieved_pages`). `answer_verdict` reads `n-a`
+until that row has a verdict, so the surface renders at every staging state:
 
-- a `--judge none` round: judged cells all `n-a`, details fully joined;
+- a `--judge none` round: the verdict cell `n-a` on every row, details fully
+  joined;
 - mid-judging (a daily-quota 429 keeps judged rows and stops): the judged rows
   show their verdicts, the unjudged rows read `n-a`;
-- a `drift` row shows its judged factual metrics with faithfulness `n-a` (the
-  sidecar records it so — stale text is never judged);
-- an insufficiency-escape row shows every judged cell `n-a` — a refusal reads
-  "not exercised", never a zero.
+- a judge error (an out-of-set value, empty text): the judge file records that
+  row `n-a`, and the report copies it;
+- a refusal is a VERDICT (`refusal`), never `n-a`: a flagged refusal and a
+  judge-called abstention carry the same class; only the judge spend differed.
 """
 
 from __future__ import annotations
@@ -31,14 +32,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-NA = "n-a"  # a judged cell without a verdict yet (the sidecar's n-a, kept local)
+from rag_core.eval_summary import ANSWER_VERDICT_METRIC  # the judged metric's one owner
+
+NA = "n-a"  # a verdict cell without a verdict yet (the judge file's n-a, kept local)
 
 # The spec's REPORT CSV contract, EXACT and complete — the report carries no
-# extra columns, so its header IS the contract. The four sidecar-riding cells
-# (the three judged metrics + the context-replay verdict) sit between the
-# ledger's answer details (gold_answer) and its numeric verdict (numeric_match)
-# per the contract order. `retrieved_docs` is deliberately dropped from the
-# ledger's contract: doc names ride inside `retrieved_pages`' `doc:page` pairs.
+# extra columns, so its header IS the contract. The one judge-file-riding cell
+# (`answer_verdict`) sits between the ledger's answer details (gold_answer) and
+# its numeric verdict (numeric_match) per the contract order. `retrieved_docs`
+# is deliberately dropped from the ledger's contract: doc names ride inside
+# `retrieved_pages`' `doc:page` pairs.
 REPORT_COLUMNS = (
     "financebench_id",
     "mode",
@@ -56,15 +59,12 @@ REPORT_COLUMNS = (
     "insufficient",
     "answer",
     "gold_answer",
-    "answer_precision",
-    "answer_recall",
-    "faithfulness",
+    ANSWER_VERDICT_METRIC,
     "numeric_match",
-    "context_replay",
 )
 
-# The report cells that ride the judge sidecar; every other cell rides the ledger.
-JUDGED_CELLS = ("answer_precision", "answer_recall", "faithfulness", "context_replay")
+# The report cells that ride the judge file; every other cell rides the ledger.
+JUDGED_CELLS = (ANSWER_VERDICT_METRIC,)
 
 
 def report_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
@@ -76,15 +76,15 @@ def join_report_rows(
     base_rows: Sequence[Mapping[str, str]],
     judge_rows: Sequence[Mapping[str, str]],
 ) -> list[dict[str, str]]:
-    """The report rows: ledger rows in ledger order, judged cells joined by key.
+    """The report rows: ledger rows in ledger order, verdicts joined by key.
 
-    The join key is `(financebench_id, mode)`. A ledger row without its judged
+    The join key is `(financebench_id, mode)`. A ledger row without its judge
     row (a `--judge none` round, a narrowed/stopped judged pass, or simply not
-    yet judged) reads `n-a` in every judged cell; a judged row's cells copy the
-    sidecar verbatim — real 4-decimal verdicts, or the `n-a` the sidecar itself
-    records (drift-gated faithfulness, insufficient-escape rows, judge-error
-    rows). Detail cells are the ledger row's own contract (rank order kept),
-    and any ledger column beyond the contract (`retrieved_docs`) is dropped.
+    yet judged) reads `n-a`; a judge row's `answer_verdict` copies the file
+    verbatim — a real verdict, or the `n-a` the pass records for a judge error
+    or empty text. Detail cells are the ledger row's own contract (rank order
+    kept), and any ledger column beyond the contract (`retrieved_docs`) is
+    dropped.
     """
     judged = {
         (str(row.get("financebench_id")), str(row.get("mode"))): row for row in judge_rows
@@ -110,13 +110,14 @@ def write_report(
 ) -> Path:
     """Derive one report from the (config, mode) sources and rewrite it in place.
 
-    Reads the APPEND-ONLY sources — the ledger CSV and the judge sidecar (the
+    Reads the APPEND-ONLY sources — the ledger CSV and the judge file (the
     judging.py name contract; files absent yet read as empty, so a
-    `--judge none` round with no sidecar at all renders every judged cell
-    `n-a`) — joins them on `(financebench_id, mode)` through `join_report_rows`,
-    and REWRITES `<config>_<mode>_report.csv` fresh (never appended). Safe at
-    every staging state: mid-answer (partial ledger), mid-judging (partial
-    sidecar), and fully complete. Returns the report path for the run record.
+    `--judge none` round with no judge file at all renders `answer_verdict`
+    `n-a`) — joins them on `(financebench_id, mode)` through
+    `join_report_rows`, and REWRITES `<config>_<mode>_report.csv` fresh (never
+    appended). Safe at every staging state: mid-answer (partial ledger),
+    mid-judging (partial judge file), and fully complete. Returns the report
+    path for the run record.
     """
     from rag_core.eval import read_csv_rows  # lazy: the shared reader (import cycle)
 
