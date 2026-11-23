@@ -89,10 +89,12 @@ from rag_core.config import resolve_api_key
 from rag_core.embeddings import TransportError, should_retry
 from rag_core.eval_summary import (
     ANSWER_VERDICT_METRIC,
+    NA,
     VERDICTS,
     format_summary,
     judge_block,
     summary_csv_path,
+    summary_json_path,
     write_summary_csv,
 )
 
@@ -112,8 +114,6 @@ JUDGE_COLUMNS = (
     "type",
     "answer_verdict",
 )
-
-NA = "n-a"  # a row without a verdict (empty text, judge error)
 
 # The zero-shot Answer Verdict prompt. A plain string: `DiscreteMetric` wraps
 # it in `Prompt` and calls `.format(**kwargs)`, so the ONLY braces here are the
@@ -577,7 +577,7 @@ def _write_judged_summary(
     top_k = int((config.get("retrieval") or {}).get("top_k") or DEFAULT_TOP_K)
     summary = summarize(base_rows, config_name=config_name, mode=mode, top_k=top_k)
     summary["judge"] = judge_block(base_rows, judge_rows)
-    summary_path = results_dir / f"{config_name}_{mode}_summary.json"
+    summary_path = summary_json_path(results_dir, config_name, mode)
     summary_csv = summary_csv_path(results_dir, config_name, mode)
     reporting.write_json(summary_path, summary)
     write_summary_csv(summary_csv, summary)

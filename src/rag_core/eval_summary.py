@@ -73,6 +73,11 @@ JUDGED_METRICS = (ANSWER_VERDICT_METRIC,)
 RATE_COLUMNS: tuple[str, ...] = ("accuracy", "refusal_rate", "incorrect_rate")
 
 
+def summary_json_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
+    """The per-(config, mode) canonical summary JSON (the summary dict verbatim)."""
+    return Path(results_dir) / f"{config_name}_{mode}_summary.json"
+
+
 def summary_csv_path(results_dir: Path | str, config_name: str, mode: str) -> Path:
     """The per-(config, mode) human summary CSV rendered from the summary dict."""
     return Path(results_dir) / f"{config_name}_{mode}_summary.csv"

@@ -32,9 +32,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from rag_core.eval_summary import ANSWER_VERDICT_METRIC  # the judged metric's one owner
-
-NA = "n-a"  # a verdict cell without a verdict yet (the judge file's n-a, kept local)
+from rag_core.eval_summary import ANSWER_VERDICT_METRIC, NA  # the judged shapes' owner
 
 # The spec's REPORT CSV contract, EXACT and complete — the report carries no
 # extra columns, so its header IS the contract. The one judge-file-riding cell

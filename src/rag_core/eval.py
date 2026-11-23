@@ -107,9 +107,11 @@ from typing import Any
 from rag_core import page_offset, prompts, reporting
 from rag_core.embeddings import TransportError
 from rag_core.eval_summary import (  # the summary surfaces
+    NA,
     format_summary,
     judge_block,
     summary_csv_path,
+    summary_json_path,
     write_summary_csv,
 )
 from rag_core.pipeline import Answer
@@ -390,7 +392,7 @@ def csv_row(
         "insufficient": _flag(answer.insufficient),
         "answer": str(answer.answer),
         "gold_answer": str(question["answer"]),
-        "numeric_match": "n-a" if numeric is None else _flag(numeric),
+        "numeric_match": NA if numeric is None else _flag(numeric),
     }
 
 
@@ -460,8 +462,8 @@ def _summary_block(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         for row in rows
         if str(row.get("page_mrr") or "").strip() not in ("", "None")
     ]
-    numeric_na = sum(1 for row in rows if row.get("numeric_match") == "n-a")
-    applicable = [row for row in rows if row.get("numeric_match") != "n-a"]
+    numeric_na = sum(1 for row in rows if row.get("numeric_match") == NA)
+    applicable = [row for row in rows if row.get("numeric_match") != NA]
     return {
         "questions": len(rows),
         "filing_hit": _rate(rows, "filing_hit"),
@@ -563,7 +565,7 @@ def write_manifest(
     reporting.write_json(path, data)
 
 
-def _artifact_path(results_dir: Path, name: str) -> str:
+def _artifact_path(results_dir: Path, name: Path | str) -> str:
     """The recorded artifact path, forward-slashed so the marker travels across OSes."""
     return str(results_dir / name).replace("\\", "/")
 
@@ -610,8 +612,12 @@ def write_baseline(
         "csv": _artifact_path(results_dir, f"{config_name}_{mode}.csv"),
         "judge_csv": _artifact_path(results_dir, f"{config_name}_{mode}_judge.csv"),
         "report": _artifact_path(results_dir, f"{config_name}_{mode}_report.csv"),
-        "summary": _artifact_path(results_dir, f"{config_name}_{mode}_summary.json"),
-        "summary_csv": _artifact_path(results_dir, f"{config_name}_{mode}_summary.csv"),
+        "summary": _artifact_path(
+            results_dir, summary_json_path(results_dir, config_name, mode)
+        ),
+        "summary_csv": _artifact_path(
+            results_dir, summary_csv_path(results_dir, config_name, mode)
+        ),
         "manifest": _artifact_path(results_dir, f"{config_name}_{mode}_manifest.json"),
         "question_ids": list(question_ids),
         "metrics": {
@@ -867,7 +873,7 @@ def _run_mode(
         append_row(csv_path, csv_row(question, answer_obj, scores, numeric, offset=offset))
         rows_written += 1
         mrr_text = "-" if scores["page_mrr"] is None else f"{scores['page_mrr']:.4f}"
-        sentence_case = "n-a" if numeric is None else ("true" if numeric else "false")
+        sentence_case = NA if numeric is None else ("true" if numeric else "false")
         print(
             f"[{position:>2}/{len(todo)}] {fid} | {question['doc_name']} | "
             f"filing {'Y' if scores['filing_hit'] else '-'} | "
@@ -879,7 +885,7 @@ def _run_mode(
 
     rows = read_csv_rows(csv_path)
     summary = summarize(rows, config_name=str(config.name), mode=mode, top_k=top_k)
-    summary_path = results_dir / f"{config.name}_{mode}_summary.json"
+    summary_path = summary_json_path(results_dir, str(config.name), mode)
     reporting.write_json(summary_path, summary)
     # the human summary CSV rides the SAME summary dict (ticket 04): both
     # summary surfaces never drift apart
