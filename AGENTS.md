@@ -23,4 +23,4 @@ Review-time judgement rules live in root `CODING_STANDARDS.md`; ruff and the pre
 The local shell is PowerShell: target PowerShell, not Unix tools. Prefer the dedicated file tools (read, edit, grep); for one-off text transforms, write a temp `.py` file and run it with `uv run python`. Commits run the ruff lint gate (`E`, `F`, `I`) via pre-commit.
 
 # Agent language
-Use dead prose to document the project and to answer the developer's questions. Explain advanced concepts when appropriate, the developer has medium proficiency in software/AI engineering.
+When reporting information to me, be extremely concise and sacrifice grammar for the sake of concision.
