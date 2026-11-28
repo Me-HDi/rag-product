@@ -1,0 +1,71 @@
+{
+  "config": "default",
+  "mode": "dense",
+  "judge_model": "gemini-3.8-flash",
+  "resume_key": "(financebench_id, mode)",
+  "metrics": [
+    "answer_verdict"
+  ],
+  "runs": [
+    {
+      "date": "2026-11-23T20:34:41+00:00",
+      "config": "default",
+      "mode": "dense",
+      "ledger_rows_in_play": 11,
+      "rows_judged": 2,
+      "rows_already_judged": 0,
+      "rows_refusal": 2,
+      "rows_text_missing": 0,
+      "rows_judge_error": 0,
+      "judge_error_ids": [],
+      "judge_error_detail": "",
+      "judge_calls": 4,
+      "judge_retries": 3,
+      "stop": {
+        "reason": "transport-error",
+        "detail": "HTTP request failed [503]: Error code: 503 - [{'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}]; [{\"error\": {\"code\": 503, \"message\": \"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.\", \"status\": \"UNAVAILABL"
+      },
+      "remaining_fids": [
+        "financebench_id_01319",
+        "financebench_id_00799",
+        "financebench_id_03620",
+        "financebench_id_10420",
+        "financebench_id_04481",
+        "financebench_id_00563",
+        "financebench_id_01964",
+        "financebench_id_00288",
+        "financebench_id_00464"
+      ],
+      "judge_model": "gemini-3.8-flash",
+      "elapsed_s": 22.7,
+      "summary": "results\\eval\\default_dense_summary.json",
+      "summary_csv": "results\\eval\\default_dense_summary.csv",
+      "csv": "results\\eval\\default_dense_judge.csv"
+    },
+    {
+      "date": "2026-11-23T20:51:32+00:00",
+      "config": "default",
+      "mode": "dense",
+      "ledger_rows_in_play": 11,
+      "rows_judged": 9,
+      "rows_already_judged": 2,
+      "rows_refusal": 3,
+      "rows_text_missing": 0,
+      "rows_judge_error": 0,
+      "judge_error_ids": [],
+      "judge_error_detail": "",
+      "judge_calls": 6,
+      "judge_retries": 0,
+      "stop": {
+        "reason": "completed",
+        "detail": ""
+      },
+      "remaining_fids": [],
+      "judge_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "elapsed_s": 60.4,
+      "summary": "results\\eval\\default_dense_summary.json",
+      "summary_csv": "results\\eval\\default_dense_summary.csv",
+      "csv": "results\\eval\\default_dense_judge.csv"
+    }
+  ]
+}

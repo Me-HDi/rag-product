@@ -1,0 +1,5 @@
+question_type,n,filing,any_pg,all_pg,page_mrr,page_mrr_ranked,accuracy,accuracy_judged,refusal_rate,refusal_rate_judged,incorrect_rate,incorrect_rate_judged
+domain-relevant,4,1.0000,0.7500,0.7500,0.7083,3,0.2500,4,0.5000,4,0.2500,4
+metrics-generated,3,1.0000,1.0000,1.0000,0.5667,3,0.3333,3,0.6667,3,0.0000,3
+novel-generated,4,1.0000,1.0000,1.0000,0.4333,4,0.7500,4,0.2500,4,0.0000,4
+overall,11,1.0000,0.9091,0.9091,0.5558,10,0.4545,11,0.4545,11,0.0909,11

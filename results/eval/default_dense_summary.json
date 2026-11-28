@@ -1,0 +1,148 @@
+{
+  "config": "default",
+  "mode": "dense",
+  "top_k": 8,
+  "rows": 11,
+  "by_question_type": {
+    "domain-relevant": {
+      "questions": 4,
+      "filing_hit": 1.0,
+      "any_gold_page_hit": 0.75,
+      "all_gold_pages_hit": 0.75,
+      "page_mrr": 0.7083333333333334,
+      "page_mrr_ranked": 3,
+      "numeric_match": 0.5,
+      "numeric_applicable": 2,
+      "numeric_na": 2
+    },
+    "metrics-generated": {
+      "questions": 3,
+      "filing_hit": 1.0,
+      "any_gold_page_hit": 1.0,
+      "all_gold_pages_hit": 1.0,
+      "page_mrr": 0.5666666666666667,
+      "page_mrr_ranked": 3,
+      "numeric_match": 1.0,
+      "numeric_applicable": 1,
+      "numeric_na": 2
+    },
+    "novel-generated": {
+      "questions": 4,
+      "filing_hit": 1.0,
+      "any_gold_page_hit": 1.0,
+      "all_gold_pages_hit": 1.0,
+      "page_mrr": 0.433325,
+      "page_mrr_ranked": 4,
+      "numeric_match": 0.0,
+      "numeric_applicable": 2,
+      "numeric_na": 2
+    }
+  },
+  "overall": {
+    "questions": 11,
+    "filing_hit": 1.0,
+    "any_gold_page_hit": 0.9090909090909091,
+    "all_gold_pages_hit": 0.9090909090909091,
+    "page_mrr": 0.55583,
+    "page_mrr_ranked": 10,
+    "numeric_match": 0.4,
+    "numeric_applicable": 5,
+    "numeric_na": 6
+  },
+  "judge": {
+    "by_question_type": {
+      "domain-relevant": {
+        "answer_verdict": {
+          "correct": 1,
+          "incorrect": 1,
+          "refusal": 2,
+          "na": 0
+        },
+        "accuracy": {
+          "rate": 0.25,
+          "judged": 4,
+          "na": 0
+        },
+        "refusal_rate": {
+          "rate": 0.5,
+          "judged": 4,
+          "na": 0
+        },
+        "incorrect_rate": {
+          "rate": 0.25,
+          "judged": 4,
+          "na": 0
+        }
+      },
+      "metrics-generated": {
+        "answer_verdict": {
+          "correct": 1,
+          "incorrect": 0,
+          "refusal": 2,
+          "na": 0
+        },
+        "accuracy": {
+          "rate": 0.3333333333333333,
+          "judged": 3,
+          "na": 0
+        },
+        "refusal_rate": {
+          "rate": 0.6666666666666666,
+          "judged": 3,
+          "na": 0
+        },
+        "incorrect_rate": {
+          "rate": 0.0,
+          "judged": 3,
+          "na": 0
+        }
+      },
+      "novel-generated": {
+        "answer_verdict": {
+          "correct": 3,
+          "incorrect": 0,
+          "refusal": 1,
+          "na": 0
+        },
+        "accuracy": {
+          "rate": 0.75,
+          "judged": 4,
+          "na": 0
+        },
+        "refusal_rate": {
+          "rate": 0.25,
+          "judged": 4,
+          "na": 0
+        },
+        "incorrect_rate": {
+          "rate": 0.0,
+          "judged": 4,
+          "na": 0
+        }
+      }
+    },
+    "overall": {
+      "answer_verdict": {
+        "correct": 5,
+        "incorrect": 1,
+        "refusal": 5,
+        "na": 0
+      },
+      "accuracy": {
+        "rate": 0.45454545454545453,
+        "judged": 11,
+        "na": 0
+      },
+      "refusal_rate": {
+        "rate": 0.45454545454545453,
+        "judged": 11,
+        "na": 0
+      },
+      "incorrect_rate": {
+        "rate": 0.09090909090909091,
+        "judged": 11,
+        "na": 0
+      }
+    }
+  }
+}
