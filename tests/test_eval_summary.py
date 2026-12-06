@@ -1,4 +1,4 @@
-"""The summary surfaces (ticket 05): the human summary CSV, the ONE console table,
+"""The summary surfaces: the human summary CSV, the ONE console table,
 and the judged block's aggregation.
 
 Pure renderer tests on hand-built summary dicts — the exact dict shapes the
@@ -14,6 +14,7 @@ import json
 
 import pytest
 
+from rag_core import eval as eval_module
 from rag_core import eval_summary
 
 
@@ -150,10 +151,17 @@ def test_summary_columns_are_the_ticket_contract_exactly():
     )
 
 
-def test_write_summary_csv_renders_one_row_per_type_plus_overall(tmp_path):
-    """Judged round: a row per Question type (sorted) + `overall` last; every
-    rate at 4dp followed by its judged denominator; the unjudged group reads
-    n-a / 0."""
+@pytest.fixture()
+def judged_rows(tmp_path):
+    """The summary CSV of a judged round, by question_type: one row per type + overall.
+
+    domain-relevant was judged correct, metrics-generated a refusal, and
+    novel-generated has no verdict yet.
+    """
+    return {row["question_type"]: row for row in write(tmp_path, judged_round_summary())}
+
+
+def test_write_summary_csv_renders_sorted_types_then_overall_in_column_order(tmp_path):
     rows = write(tmp_path, judged_round_summary())
 
     assert [row["question_type"] for row in rows] == [
@@ -164,34 +172,43 @@ def test_write_summary_csv_renders_one_row_per_type_plus_overall(tmp_path):
     ]
     assert list(rows[0]) == list(eval_summary.SUMMARY_COLUMNS)  # exact order
 
-    overall = rows[-1]
+
+def test_write_summary_csv_overall_row_aggregates_every_question(judged_rows):
+    overall = judged_rows["overall"]
+
     assert overall["n"] == "3"
     assert overall["filing"] == "1.0000"
     assert overall["any_pg"] == "0.6667"  # 2 of 3 rows hit a mapped gold page
     assert overall["all_pg"] == "0.3333"  # 1 of 3
     assert overall["page_mrr"] == "0.7500"  # mean of the two ranked rows
     assert overall["page_mrr_ranked"] == "2"
-    assert overall["accuracy"] == "0.5000"  # 1 correct / 2 judged
-    assert overall["accuracy_judged"] == "2"
-    assert overall["refusal_rate"] == "0.5000"  # 1 refusal / 2 judged
-    assert overall["refusal_rate_judged"] == "2"
-    assert overall["incorrect_rate"] == "0.0000"  # 0 incorrect / 2 judged
-    assert overall["incorrect_rate_judged"] == "2"
 
-    corrected = rows[0]  # domain-relevant: its one row was judged correct
-    assert corrected["n"] == "1"
-    assert corrected["accuracy"] == "1.0000" and corrected["accuracy_judged"] == "1"
-    assert corrected["refusal_rate"] == "0.0000"
-    assert corrected["refusal_rate_judged"] == "1"
-    assert corrected["incorrect_rate"] == "0.0000"
-    assert corrected["incorrect_rate_judged"] == "1"
 
-    refused = rows[1]  # metrics-generated: its one row was judged a refusal
-    assert refused["accuracy"] == "0.0000" and refused["accuracy_judged"] == "1"
-    assert refused["refusal_rate"] == "1.0000"
-    assert refused["refusal_rate_judged"] == "1"
+@pytest.mark.parametrize(
+    ("question_type", "accuracy", "refusal_rate", "incorrect_rate", "judged"),
+    [
+        pytest.param("overall", "0.5000", "0.5000", "0.0000", "2", id="overall-1-of-2-each"),
+        pytest.param("domain-relevant", "1.0000", "0.0000", "0.0000", "1", id="judged-correct"),
+        pytest.param("metrics-generated", "0.0000", "1.0000", "0.0000", "1", id="judged-refusal"),
+    ],
+)
+def test_write_summary_csv_renders_rates_at_4dp_with_their_judged_denominator(
+    judged_rows, question_type, accuracy, refusal_rate, incorrect_rate, judged
+):
+    row = judged_rows[question_type]
 
-    unjudged = rows[2]  # novel-generated: no verdict yet for it
+    assert (row["accuracy"], row["refusal_rate"], row["incorrect_rate"]) == (
+        accuracy,
+        refusal_rate,
+        incorrect_rate,
+    )
+    for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
+        assert row[f"{metric}_judged"] == judged
+
+
+def test_write_summary_csv_unjudged_group_reads_n_a_never_zero(judged_rows):
+    unjudged = judged_rows["novel-generated"]
+
     assert unjudged["n"] == "1"
     assert unjudged["page_mrr"] == "n-a" and unjudged["page_mrr_ranked"] == "0"
     for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
@@ -386,8 +403,6 @@ CONSOLE_ALIASES = {
 
 def console_rows(summary) -> tuple[list[str], list[list[str]]]:
     """format_summary's header tokens and one token list per data row."""
-    from rag_core import eval as eval_module
-
     text = eval_module.format_summary(summary)
     lines = text.splitlines()
     header = lines[1].split()

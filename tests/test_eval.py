@@ -14,10 +14,13 @@ from types import SimpleNamespace
 
 import pytest
 
+import apps.eval.__main__ as evalapp
+from apps.eval.__main__ import build_parser
 from rag_core import eval as eval_module
-from rag_core import prompts
+from rag_core import eval_summary, prompts
 from rag_core.config import Config
 from rag_core.embeddings import TransportError
+from rag_core.interfaces import Chunk
 from rag_core.pipeline import Answer
 
 GOLD_MULTI = (
@@ -224,8 +227,6 @@ def test_row_scorer_consumes_the_config_offset_not_a_hardcode():
 
 
 def test_row_scorer_accepts_chunks_and_source_dicts_alike():
-    from rag_core.interfaces import Chunk
-
     chunk = Chunk(
         doc_id="d", doc_name="DOC_A", page=57, section_path=[], chunk_hash="h", text="t"
     )
@@ -438,7 +439,7 @@ class ScriptedAnswer:
 
 def run_dense(run, **kwargs) -> dict:
     """One deterministic-only dense round: the judged rail defaults `both` since
-    ticket 02 — every deterministic-pass test pins `none` explicitly."""
+    every deterministic-pass test pins `none` explicitly."""
     return eval_module.run_eval(
         make_config(),
         modes=("dense",),
@@ -677,12 +678,10 @@ def test_run_eval_records_config_offset_and_summary_type_breakdown(tmp_path):
 
 
 def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(tmp_path):
-    """A deterministic-only round (ticket 02's none shape: the summary JSON
+    """A deterministic-only round (the `none` shape: the summary JSON
     rewritten WITHOUT the `judge` key) writes the HUMAN summary CSV beside it
     from the SAME dict — deterministic cells exact, judged cells absent-marked
     (n-a means, 0 coverage counts), never rendered as zeroes."""
-    from rag_core import eval_summary
-
     eval_set = tmp_eval_set(tmp_path)
     results_dir = tmp_path / "results" / "eval"
     outcome = run_dense(eval_set, results_dir=results_dir, answer=ScriptedAnswer(ANSWERS))
@@ -713,64 +712,80 @@ def test_run_eval_none_round_writes_the_summary_csv_judged_cells_marked_absent(t
     assert per_type["page_mrr"] == "0.5000" and per_type["page_mrr_ranked"] == "1"
 
 
-def test_run_eval_writes_baseline_marker_pointing_at_its_artifacts(tmp_path):
-    eval_set = tmp_eval_set(tmp_path)
+@pytest.fixture()
+def baseline_round(tmp_path):
+    """A `--judge none --mark-baseline` dense round: (results_dir, baseline marker)."""
     results_dir = tmp_path / "results" / "eval"
     eval_module.run_eval(
         make_config(),
         modes=("dense",),
-        eval_set_path=eval_set,
+        eval_set_path=tmp_eval_set(tmp_path),
         results_dir=results_dir,
         answer=ScriptedAnswer(ANSWERS),
         mark_baseline=True,
         judge="none",
     )
-    baseline = json.loads((results_dir / "baseline.json").read_text(encoding="utf-8"))
+    return results_dir, json.loads((results_dir / "baseline.json").read_text(encoding="utf-8"))
+
+
+def test_run_eval_baseline_marker_records_the_run_identity(baseline_round):
+    _, baseline = baseline_round
+
     assert baseline["baseline"] is True
     assert baseline["mode"] == "dense" and baseline["config"] == "testcfg"
     assert baseline["top_k"] == 3
     assert baseline["models"] == {"llm": "fake-chat", "embeddings": "fake-embed"}
     assert baseline["question_ids"] == ["fid_001", "fid_002", "fid_003"]
 
-    # the WHOLE artifact family (ticket 05): ledger, judge sidecar, report, both
-    # summary surfaces, manifest — every path forward-slashed so the marker
-    # travels across OSes; a `--judge none` round wrote no sidecar, so THAT one
-    # path is recorded without a file behind it yet
-    family = {
-        "csv": "testcfg_dense.csv",
-        "judge_csv": "testcfg_dense_judge.csv",
-        "report": "testcfg_dense_report.csv",
-        "summary": "testcfg_dense_summary.json",
-        "summary_csv": "testcfg_dense_summary.csv",
-        "manifest": "testcfg_dense_manifest.json",
-    }
-    for key, name in family.items():
-        assert baseline[key] == str(results_dir / name).replace("\\", "/")
-        assert "\\" not in baseline[key]  # the marker travels across OSes
-        if key != "judge_csv":
-            assert Path(baseline[key]).is_file()
 
-    # the metrics snapshot: the deterministic block verbatim, plus the judge
-    # block with zero counts and null rates (the JSON world's n-a)
-    metrics = baseline["metrics"]
-    summary = json.loads(
-        (results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8")
-    )
+# The WHOLE artifact family: ledger, judge sidecar, report, both summary
+# surfaces, manifest. A `--judge none` round wrote no sidecar, so THAT one path is
+# recorded without a file behind it yet.
+BASELINE_FAMILY = {
+    "csv": "testcfg_dense.csv",
+    "judge_csv": "testcfg_dense_judge.csv",
+    "report": "testcfg_dense_report.csv",
+    "summary": "testcfg_dense_summary.json",
+    "summary_csv": "testcfg_dense_summary.csv",
+    "manifest": "testcfg_dense_manifest.json",
+}
+
+
+@pytest.mark.parametrize(("key", "name"), BASELINE_FAMILY.items(), ids=BASELINE_FAMILY)
+def test_run_eval_baseline_marker_points_at_each_artifact(baseline_round, key, name):
+    results_dir, baseline = baseline_round
+
+    assert baseline[key] == str(results_dir / name).replace("\\", "/")
+    assert "\\" not in baseline[key]  # the marker travels across OSes
+    assert Path(baseline[key]).is_file() is (key != "judge_csv")
+
+
+def test_run_eval_baseline_marker_snapshots_the_deterministic_block(baseline_round):
+    results_dir, baseline = baseline_round
+    summary = json.loads((results_dir / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
+
     for name, value in summary["overall"].items():
-        assert metrics[name] == value  # the deterministic block rides verbatim
-    assert metrics["judge"]["answer_verdict"] == {
-        "correct": 0,
-        "incorrect": 0,
-        "refusal": 0,
-        "na": 0,
-    }
+        assert baseline["metrics"][name] == value  # rides verbatim
+
+
+def test_run_eval_baseline_marker_judge_block_reads_zero_counts_and_null_rates(baseline_round):
+    """An unjudged round: zero verdict counts, null rates (the JSON world's n-a)."""
+    _, baseline = baseline_round
+    judge = baseline["metrics"]["judge"]
+
+    assert judge["answer_verdict"] == {"correct": 0, "incorrect": 0, "refusal": 0, "na": 0}
     for metric in ("accuracy", "refusal_rate", "incorrect_rate"):
-        assert metrics["judge"][metric] == {"rate": None, "judged": 0, "na": 0}
-    marker_text = (results_dir / "baseline.json").read_text(encoding="utf-8")
-    assert "context_recall" not in marker_text  # the retired judged names are gone
-    assert "context_precision" not in marker_text
-    for retired in ("faithfulness", "answer_precision", "answer_recall"):
-        assert retired not in marker_text
+        assert judge[metric] == {"rate": None, "judged": 0, "na": 0}
+
+
+@pytest.mark.parametrize(
+    "retired",
+    ["context_recall", "context_precision", "faithfulness", "answer_precision", "answer_recall"],
+)
+def test_run_eval_baseline_marker_carries_no_retired_metric_name(baseline_round, retired):
+    results_dir, _ = baseline_round
+
+    assert retired not in (results_dir / "baseline.json").read_text(encoding="utf-8")
 
 
 class VerdictJudge:
@@ -895,7 +910,7 @@ def test_run_eval_no_baseline_marker_without_the_flag(tmp_path):
     )
     assert not (results_dir / "baseline.json").exists()  # never written without the flag
 
-    # an old marker is SILENT EVIDENCE ONLY (ticket 05): a flagless rerun reads
+    # an old marker is SILENT EVIDENCE ONLY: a flagless rerun reads
     # the old run's evidence and never re-marks or rewrites it
     old_marker = results_dir / "baseline.json"
     old_text = '{"baseline": true, "mode": "dense", "metrics": {"questions": 74}}'
@@ -996,8 +1011,6 @@ def test_run_eval_rejects_an_unknown_judge_choice_before_answering(tmp_path):
 
 
 def test_eval_run_argv_defaults():
-    from apps.eval.__main__ import build_parser
-
     args = build_parser().parse_args(["run"])
     assert args.config == "default"
     assert args.mode == "dense"
@@ -1009,8 +1022,6 @@ def test_eval_run_argv_defaults():
 
 
 def test_eval_run_argv_mode_both_ids_file_and_baseline(tmp_path):
-    from apps.eval.__main__ import build_parser
-
     args = build_parser().parse_args(
         [
             "run",
@@ -1032,26 +1043,14 @@ def test_eval_run_argv_mode_both_ids_file_and_baseline(tmp_path):
     assert args.config == "hosted"
 
 
-def test_eval_run_help_keeps_advertising_the_surface():
-    import subprocess
-    import sys
+def test_eval_run_help_keeps_advertising_the_surface(help_text):
+    text = help_text(build_parser, "run")
 
-    result = subprocess.run(
-        [sys.executable, "-m", "apps.eval", "run", "--help"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0
-    assert "--limit" in result.stdout
-    assert "--ids-file" in result.stdout
-    assert "--mark-baseline" in result.stdout
-    assert "--mode" in result.stdout
+    for flag in ("--limit", "--ids-file", "--mark-baseline", "--mode"):
+        assert flag in text
 
 
 def test_eval_run_delegates_to_run_eval_and_maps_exit_codes(tmp_path, monkeypatch):
-    import apps.eval.__main__ as evalapp
-
     seen = {}
 
     def fake_run_eval(config, **kwargs):

@@ -24,6 +24,8 @@ dependencies = [
 dev = [
     "pre-commit",
     "pytest",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=5.1.0",
     "ruff",
 ]
 
@@ -37,6 +39,14 @@ module-name = "rag_core"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# pytest-randomly (dev dep) shuffles test order every run to surface order coupling;
+# replay a failing order with `--randomly-seed=<seed>` (printed in the run header),
+# or opt out with `-p no:randomly`.
+addopts = ["--strict-markers", "--strict-config"]
+markers = [
+    "slow: spawns a fresh Python interpreter (~10 s); deselect with -m 'not slow'",
+    "data: validates the real dataset files under data/, not code; deselect with -m 'not data'",
+]
 
 [tool.ruff]
 line-length = 100

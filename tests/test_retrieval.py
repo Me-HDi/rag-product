@@ -9,6 +9,7 @@ contract — fields must survive the store round-trip unchanged.
 import pytest
 
 from rag_core import retrieval
+from rag_core.config import load_config
 from rag_core.ingest import DENSE_VECTOR_NAME, SPARSE_VECTOR_NAME
 from rag_core.interfaces import Chunk, Retriever
 
@@ -250,16 +251,12 @@ class TestRetrieverConfigAndProtocol:
         assert retriever.collection == "docs_some_model_v1"  # the sanitizer contract
 
     def test_active_config_builds_the_alias_read_path(self):
-        """The ACTIVE config against its live store: alias = docs_active."""
-        from rag_core.config import load_config
+        """The ACTIVE config reads through the store alias (a fake client: no Qdrant)."""
+        config = load_config("default")
 
-        retriever = retrieval.retriever_from_config(load_config("default"))
+        retriever = retrieval.retriever_from_config(config, client=FakeQueryClient([]))
 
-        assert retriever.collection == "docs_active"
-        assert retriever.top_k == 8
-        assert retriever.rrf_k == 60
+        assert retriever.collection == config["store"]["alias"]
+        assert retriever.top_k == config["retrieval"]["top_k"]
+        assert retriever.rrf_k == config["retrieval"]["rrf_k"]
         assert retriever.embedder is not None  # built from the embeddings block (lazy sparse)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

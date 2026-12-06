@@ -66,7 +66,7 @@ def ledger_row(fid, *, mode="dense", **overrides):
 
 
 def judge_row(fid, verdict="correct", *, mode="dense"):
-    """One six-column judge-file row (the ticket-03 contract)."""
+    """One six-column judge-file row (the judge-file contract)."""
     return {
         "financebench_id": fid,
         "mode": mode,

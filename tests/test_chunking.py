@@ -8,6 +8,8 @@ tests/unit_filing.py). The real-tokenizer path is a separate, cache-gated smoket
 import uuid
 from pathlib import Path
 
+from docling.chunking import HybridChunker
+
 from rag_core.chunking import assemble_chunk_text, build_chunks, chunk_hash, doc_id, point_id
 from rag_core.parsing import ParsedFiling
 from tests.unit_filing import (
@@ -178,8 +180,6 @@ def test_assemble_chunk_text_without_header_parts_returns_the_text_verbatim():
 
 def test_build_chunks_text_is_exactly_the_single_builders_output(unit_parsed_filing):
     """Payload text == assemble_chunk_text of the underlying docling chunk, per item."""
-    from docling.chunking import HybridChunker
-
     chunks = build_chunks(unit_parsed_filing, embedding_tokenizer=WordTokenizer())
     underlying = list(
         HybridChunker(tokenizer=WordTokenizer()).chunk(unit_parsed_filing.document)

@@ -1,4 +1,4 @@
-"""Ticket-04 unit seams (no docker, no Qdrant server, no network):
+"""Ingest unit seams (no docker, no Qdrant server, no network):
 
 - collection naming: the sanitized `docs_<embedding-model>_v1` name;
 - embeddings adapters: dense route shape over a fake transport, sparse client
@@ -12,12 +12,13 @@ The Fakes replay the REAL REST shapes: qdrant models are constructed offline
 """
 
 import json
+from types import SimpleNamespace
 
-import pytest
 from qdrant_client import models as qmodels
 
 from rag_core import chunking, ingest
 from rag_core.interfaces import Chunk
+from rag_core.parsing import ParsedFiling, page_infos
 from tests.unit_filing import WordTokenizer, unit_document
 
 EMBEDDING_MODEL = "BAAI/bge-m3"
@@ -94,8 +95,6 @@ class FakeClient:
 
     def count(self, collection_name: str, *, exact: bool = True):
         """The point-count observation the idempotency proof is built on."""
-        from types import SimpleNamespace
-
         self.count_calls.append((collection_name, exact))
         return SimpleNamespace(count=len(self.stored_ids()))
 
@@ -152,8 +151,6 @@ class NoopEmbedder:
 
 
 def unit_parsed_filing(doc_name: str = "UNIT_2023_10K"):
-    from rag_core.parsing import ParsedFiling, page_infos
-
     document = unit_document()
     return ParsedFiling(doc_name=doc_name, document=document, pages=page_infos(document))
 
@@ -440,7 +437,3 @@ class TestIngestPlaylist:
         assert report.failures == ["UNIT_2023_10K", "DOC_B_2023_10K"]
         assert client.upserts == []  # nothing upserted over a dead embedder
         assert client.alias_ops == []  # and no alias over an incomplete corpus
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

@@ -12,8 +12,11 @@ import json
 import pytest
 
 from rag_core import pipeline
+from rag_core import pipeline as pipeline_module
 from rag_core import prompts as prompts_module
+from rag_core.config import load_config
 from rag_core.interfaces import Chunk
+from rag_core.logging_setup import configure_run_logging
 
 QUESTION = "What is AMCOR's FY2023 quick ratio, and how does it compare to FY2022?"
 
@@ -307,8 +310,6 @@ class TestStageLogging:
     def test_retrieve_rerank_generate_records_land_with_latency_and_doc_page_ids(
         self, tmp_path, monkeypatch
     ):
-        from rag_core.logging_setup import configure_run_logging
-
         log_path = tmp_path / "stage_logs.jsonl"
         configure_run_logging(log_path)
         try:
@@ -344,8 +345,6 @@ class TestStageLogging:
         assert generate["latency_ms"] >= 0
 
     def test_no_rerank_stage_record_when_the_gates_off(self, tmp_path):
-        from rag_core.logging_setup import configure_run_logging
-
         log_path = tmp_path / "stage_logs.jsonl"
         configure_run_logging(log_path)
         try:
@@ -360,8 +359,6 @@ class TestStageLogging:
         assert "rerank" not in stages  # OFF by default: no rerank record at all
 
     def test_skipped_generate_record_when_no_sources(self, tmp_path):
-        from rag_core.logging_setup import configure_run_logging
-
         log_path = tmp_path / "stage_logs.jsonl"
         configure_run_logging(log_path)
         try:
@@ -379,8 +376,6 @@ class TestStageLogging:
 class TestExportedCallable:
     def test_answer_is_exported_as_a_plain_callable(self):
         """The spec contract: `pipeline.answer(question, config)` is the wrapped surface."""
-        from rag_core import pipeline as pipeline_module
-
         assert callable(pipeline_module.answer)
         module = __import__("rag_core", fromlist=["pipeline"])
         assert module.pipeline is pipeline_module
@@ -405,17 +400,11 @@ class TestAnswerShape:
 
     def test_default_pipeline_reads_config_defaults_when_not_injected(self):
         """Not-injected mode/top_k come from config only; the config name is recorded."""
-        from rag_core.config import load_config
+        config = load_config("default")
 
-        result = pipeline.answer(
-            QUESTION, load_config("default"), retriever=FakeRetriever(), llm=FakeLLM(["[1]"])
-        )
+        result = pipeline.answer(QUESTION, config, retriever=FakeRetriever(), llm=FakeLLM(["[1]"]))
 
         assert result.config == "default"  # load_config named the config
         assert result.mode == "dense"  # the default mode, no flag
-        assert result.top_k == 8  # the config's top_k
+        assert result.top_k == config["retrieval"]["top_k"]  # the config's top_k
         assert result.model == "fake-llm-model"  # the injected LLM ran (never a real endpoint)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

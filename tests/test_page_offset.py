@@ -7,9 +7,26 @@ canned Question records (spec Testing Decisions: the mapping contract is one of
 the pre-agreed pure-function test scopes).
 """
 
-import pytest
+import dataclasses
 
-from rag_core.page_offset import served_page
+import pytest
+from docling_core.types.doc import DocItemLabel, DoclingDocument, PageItem, Size
+
+from rag_core import parsing
+from rag_core.page_offset import (
+    LINE_COVERAGE_THRESHOLD,
+    MAX_QUOTED_CHARS,
+    match_in_pages,
+    normalize_text,
+    overall_verdict,
+    question_matches,
+    render_question_block,
+    sample_digest_questions,
+    served_page,
+    stride_sample_indices,
+)
+from rag_core.parsing import ParsedFiling
+from tests.unit_filing import provenance
 
 
 def test_gold_page_zero_maps_to_served_page_one_with_the_default_offset():
@@ -66,23 +83,17 @@ DOC_A, DOC_B = "DOC_A", "DOC_B"  # the two cached Filings of the canned pool
 
 def test_stride_sample_is_evenly_spread_and_deterministic():
     """Same pool, same sample always — golden-spread for a canned 46-Question pool."""
-    from rag_core.page_offset import stride_sample_indices
-
     assert stride_sample_indices(46, 10) == [0, 5, 10, 15, 20, 25, 30, 35, 40, 45]
     assert stride_sample_indices(46, 10) == stride_sample_indices(46, 10)
 
 
 def test_stride_sample_indices_handle_the_small_pools():
-    from rag_core.page_offset import stride_sample_indices
-
     assert stride_sample_indices(0, 10) == []
     assert stride_sample_indices(3, 10) == [0, 1, 2]  # pool smaller than k: everything
     assert stride_sample_indices(5, 1) == [0]
 
 
 def test_sample_takes_cached_pool_sorted_by_id_and_strides_it():
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_A if n % 2 else DOC_B, [n])
         for n in range(13)
@@ -96,8 +107,6 @@ def test_sample_takes_cached_pool_sorted_by_id_and_strides_it():
 
 
 def test_sample_input_order_never_matters():
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_A if n % 2 else DOC_B, [n + 3])
         for n in range(13)
@@ -112,8 +121,6 @@ def test_sample_anchor_guarantees_a_gold_page_zero_question():
     """At least one sampled Question must sit on gold page 0: the first sorted
     page-0 pool Question backfills the LAST stride pick when the stride missed it.
     """
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_B if n % 2 else DOC_A, [n + 3])
         for n in range(13)
@@ -134,8 +141,6 @@ def test_sample_anchor_guarantees_a_gold_page_zero_question():
 
 
 def test_sample_keeps_the_stride_intact_when_it_already_holds_a_page_zero():
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_B if n % 2 else DOC_A, [n])
         for n in range(13)
@@ -152,8 +157,6 @@ def test_sample_keeps_the_stride_intact_when_it_already_holds_a_page_zero():
 
 
 def test_sample_only_draws_questions_whose_filing_is_in_the_parse_cache():
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question("id00001", DOC_A, [3]),
         make_question("id00002", "DOC_UNPARSED", [0]),  # never eligible
@@ -166,8 +169,6 @@ def test_sample_only_draws_questions_whose_filing_is_in_the_parse_cache():
 
 def test_anchor_substitutes_the_last_stride_pick_when_the_stride_missed_page_zero():
     """A page-0 pool Question outside the stride backfills the LAST stride pick."""
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_B if n % 2 else DOC_A, [n + 3])
         for n in range(13)
@@ -183,8 +184,6 @@ def test_anchor_substitutes_the_last_stride_pick_when_the_stride_missed_page_zer
 
 
 def test_anchor_search_yields_nothing_gracefully_when_no_pool_question_sits_on_page_zero():
-    from rag_core.page_offset import sample_digest_questions
-
     pool = [
         make_question(f"id{n:05d}", DOC_B if n % 2 else DOC_A, [n + 3])
         for n in range(13)
@@ -199,16 +198,12 @@ def test_anchor_search_yields_nothing_gracefully_when_no_pool_question_sits_on_p
 
 
 def test_normalization_folds_case_and_collapses_whitespace():
-    from rag_core.page_offset import normalize_text
-
     assert normalize_text("Common Stock,  Par Value $.01") == "common stock, par value $.01"
     assert normalize_text("MMM\r\n New\tYork") == "mmm new york"
     assert normalize_text("  ") == ""
 
 
 def test_evidence_text_matching_inside_page_n_is_the_expected_verdict():
-    from rag_core.page_offset import match_in_pages
-
     page_n = "Header line\nCommon Stock, Par Value $.01 Per Share MMM New York Stock Exchange"
     page_n1 = "totally different prose"
 
@@ -217,8 +212,6 @@ def test_evidence_text_matching_inside_page_n_is_the_expected_verdict():
 
 def test_match_in_pages_falls_back_to_the_full_page_evidence_text():
     """evidence_text is an excerpt; the full-page text is evidence too — either hits."""
-    from rag_core.page_offset import match_in_pages
-
     page_n = "Cover page\nRegistrant 3M Company full text body"
     page_n1 = "next page  prose"
 
@@ -230,8 +223,6 @@ def test_match_in_pages_falls_back_to_the_full_page_evidence_text():
 
 def test_evidence_matching_only_page_n1_is_the_contradiction_flag():
     """Evidence found only on N+1 says the CURRENT offset maps one page too high."""
-    from rag_core.page_offset import match_in_pages
-
     assert match_in_pages("Nebraska Public Service?", "", "", "") == "none"
     assert (
         match_in_pages("only on the next page", "", "nor on N", "text only on the next page")
@@ -240,14 +231,10 @@ def test_evidence_matching_only_page_n1_is_the_contradiction_flag():
 
 
 def test_missing_page_text_and_absent_evidence_never_match():
-    from rag_core.page_offset import match_in_pages
-
     assert match_in_pages("gold", "gold", "", "") == "none"
 
 
 def test_question_matches_check_every_gold_page_at_n_and_n1():
-    from rag_core.page_offset import question_matches
-
     question = make_question(
         "id00001",
         DOC_A,
@@ -271,8 +258,6 @@ def test_question_matches_check_every_gold_page_at_n_and_n1():
 
 
 def test_question_matches_treats_a_page_beyond_the_parsed_document_as_a_gap():
-    from rag_core.page_offset import question_matches
-
     question = make_question("id00001", DOC_A, [51], page_texts={51: "gold text"})
     verdicts = question_matches(question, offset=1, page_texts={52: "gold text"})
 
@@ -283,8 +268,6 @@ def test_question_matches_treats_a_page_beyond_the_parsed_document_as_a_gap():
 
 
 def test_overall_verdict_confirms_only_when_every_gold_page_hit_n():
-    from rag_core.page_offset import overall_verdict
-
     all_hit_n = {
         "q1": [{"gold_page": 22, "served_page": 23, "match": "N"}],
         "q2": [{"gold_page": 0, "served_page": 1, "match": "N"}],
@@ -293,8 +276,6 @@ def test_overall_verdict_confirms_only_when_every_gold_page_hit_n():
 
 
 def test_overall_verdict_names_the_contradicting_questions():
-    from rag_core.page_offset import overall_verdict
-
     mixed = {
         "q1": [{"gold_page": 22, "served_page": 23, "match": "N"}],
         "q2": [{"gold_page": 0, "served_page": 1, "match": "N+1"}],
@@ -329,8 +310,6 @@ def unit_question_on_gold_page(gold_page: int, *, text: str) -> dict:
 
 
 def test_question_block_names_the_question_and_both_candidate_pages(unit_parsed_filing):
-    from rag_core.page_offset import question_matches, render_question_block
-
     question = unit_question_on_gold_page(
         0, text="Cash and cash equivalents were 689 million dollars."
     )
@@ -355,8 +334,6 @@ def test_question_block_names_the_question_and_both_candidate_pages(unit_parsed_
 
 
 def test_question_block_quotes_gold_evidence_beside_the_parsed_page_texts(unit_parsed_filing):
-    from rag_core.page_offset import question_matches, render_question_block
-
     evidence = "Cash and cash equivalents."
     question = unit_question_on_gold_page(0, text=evidence)
     verdicts = question_matches(
@@ -374,8 +351,6 @@ def test_question_block_quotes_gold_evidence_beside_the_parsed_page_texts(unit_p
 
 
 def test_question_block_marks_a_page_beyond_the_parsed_document(unit_parsed_filing):
-    from rag_core.page_offset import question_matches, render_question_block
-
     question = unit_question_on_gold_page(
         90, text="Cash and cash equivalents were 689 million dollars."
     )
@@ -392,10 +367,6 @@ def test_question_block_marks_a_page_beyond_the_parsed_document(unit_parsed_fili
 
 
 def test_question_block_records_whether_the_parse_came_from_the_cache(unit_parsed_filing):
-    import dataclasses
-
-    from rag_core.page_offset import question_matches, render_question_block
-
     question = unit_question_on_gold_page(
         0, text="Cash and cash equivalents were 689 million dollars."
     )
@@ -415,17 +386,10 @@ def test_question_block_records_whether_the_parse_came_from_the_cache(unit_parse
 
 def test_question_block_clips_long_page_texts():
     """The clip applies to serialized parsed-page text from the canned cache entry."""
-    from docling_core.types.doc import DocItemLabel, DoclingDocument, PageItem, Size
-
-    from rag_core import parsing
-    from rag_core.page_offset import MAX_QUOTED_CHARS, question_matches, render_question_block
-    from tests.unit_filing import provenance
-
     long_text = "word " * 600  # ~3000 chars, well past the clip
     document = DoclingDocument(name="UNIT_2023_10K")
     document.pages[1] = PageItem(page_no=1, size=Size(width=100.0, height=100.0))
     document.add_text(label=DocItemLabel.PARAGRAPH, text=long_text, prov=provenance(1))
-    from rag_core.parsing import ParsedFiling
 
     canned_entry = ParsedFiling(
         doc_name="UNIT_2023_10K", document=document, pages=parsing.page_infos(document)
@@ -444,8 +408,6 @@ def test_match_in_pages_falls_back_to_line_coverage_when_containment_fails():
     """Cover pages and tables serialize in different order than the gold rendering:
     direct containment fails, but per-line coverage of the evidence still decides.
     """
-    from rag_core.page_offset import match_in_pages
-
     # gold evidence, line-shuffled in the page: containment fails, coverage does not
     evidence = "Line one\nCash and cash equivalents\nLine three"
     page_n = "Cash and cash equivalents\nprose\nLine three\nheader\nLine one"
@@ -456,8 +418,6 @@ def test_match_in_pages_falls_back_to_line_coverage_when_containment_fails():
 
 
 def test_line_coverage_threshold_is_eighty_percent_of_the_evidence_lines():
-    from rag_core.page_offset import LINE_COVERAGE_THRESHOLD, match_in_pages
-
     assert LINE_COVERAGE_THRESHOLD == 0.8
     # 2 of 3 lines (~0.67) in page N, the third only on N+1: no single-page match
     evidence = "alpha line\nbeta line\ngamma line"
@@ -471,8 +431,6 @@ def test_line_coverage_threshold_is_eighty_percent_of_the_evidence_lines():
 
 
 def test_line_coverage_reads_the_full_page_evidence_text_as_well():
-    from rag_core.page_offset import match_in_pages
-
     # the excerpt lines alone stay under the threshold; the full-page rendering's
     # lines cross it — the fallback reads BOTH evidence texts
     evidence_excerpt = "single distinctive line"

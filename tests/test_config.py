@@ -1,7 +1,11 @@
 """Config layering contract: base config + named overlay deep-merge, name recorded on the result."""
 
+import re
+
+import pytest
 import yaml
 
+from rag_core import ingest
 from rag_core.config import Config, deep_merge, load_config, resolve_api_key
 
 
@@ -10,84 +14,106 @@ def write_overlay(config_dir, name, payload):
     path.write_text(yaml.safe_dump(payload), encoding="utf-8")
 
 
-def test_base_defaults_match_the_spec(tmp_path):
-    config = load_config("missing-file", config_dir=tmp_path)  # no overlay: pure base
-
-    assert set(config["serving"]["llm"]) == {
-        "provider",
-        "base_url",
-        "model",
-        "api_key_env",
-        "temperature",
-        "retries",
-        "timeout",
-    }
-    assert config["serving"]["llm"]["temperature"] == 0  # PINNED: sampling never varies runs
-    assert config["serving"]["llm"]["timeout"] == 60  # per-request endpoint budget
-
-    assert set(config["embeddings"]) == {
-        "provider",
-        "base_url",
-        "model",
-        "dimensions",
-        "send_dimensions",
-        "api_key_env",
-        "batch_size",
-        "retries",
-        "tokenizer",
-        "chunk_max_tokens",  # the chunker's per-chunk budget moved into config (ADR-0001)
-        "sparse",
-        "cache_path",
-    }
-    assert config["embeddings"]["send_dimensions"] is False  # native-dims serving default
-    assert int(config["embeddings"]["retries"]) > 0  # 429 backoff is configured
-    assert config["embeddings"]["model"] == "BAAI/bge-m3"  # the ACTIVE model (spec stack)
-    assert config["embeddings"]["dimensions"] == 1024
-    assert set(config["store"]) == {"url", "alias", "upsert_batch_size"}
-    assert config["store"]["alias"] == "docs_active"
-    assert set(config["retrieval"]) == {"top_k", "prefetch_multiplier", "rrf_k"}
-    assert config["retrieval"]["top_k"] == 8  # spec default
-    assert config["retrieval"]["rrf_k"] == 60  # the RRF fusion k for hybrid mode
-    assert set(config["reranker"]) == {"enabled", "base_url", "model", "timeout"}
-    assert config["reranker"]["enabled"] is False  # off by default
-    assert config["eval"]["judge_llm"]["temperature"] == 0  # the judge block pins 0 too
-    assert set(config["eval"]) >= {"judge_llm", "embeddings", "limit"}
-    assert config["gold_page_offset"] == 1
-    assert config["numeric_tolerance"] == 0.01
+@pytest.fixture()
+def base_config(tmp_path):
+    return load_config("missing-file", config_dir=tmp_path)  # no overlay: pure base
 
 
-def test_active_named_config_carries_the_free_tier_hosted_block():
-    """configs/default.yaml IS the active named config: a hosted free-tier embeddings block."""
-    from rag_core.config import load_config
+@pytest.mark.parametrize(
+    ("path", "keys"),
+    [
+        pytest.param(
+            ("serving", "llm"),
+            {"provider", "base_url", "model", "api_key_env", "temperature", "retries", "timeout"},
+            id="serving.llm",
+        ),
+        pytest.param(
+            ("embeddings",),
+            {
+                "provider",
+                "base_url",
+                "model",
+                "dimensions",
+                "send_dimensions",
+                "api_key_env",
+                "batch_size",
+                "retries",
+                "tokenizer",
+                "chunk_max_tokens",  # the chunker's per-chunk budget lives in config (ADR-0001)
+                "sparse",
+                "cache_path",
+            },
+            id="embeddings",
+        ),
+        pytest.param(("store",), {"url", "alias", "upsert_batch_size"}, id="store"),
+        pytest.param(("retrieval",), {"top_k", "prefetch_multiplier", "rrf_k"}, id="retrieval"),
+        pytest.param(
+            ("reranker",), {"enabled", "base_url", "model", "timeout"}, id="reranker"
+        ),
+    ],
+)
+def test_base_block_carries_exactly_the_spec_keys(base_config, path, keys):
+    block = base_config
+    for part in path:
+        block = block[part]
 
+    assert set(block) == keys
+
+
+def test_base_eval_block_carries_the_judge_embeddings_and_limit(base_config):
+    assert set(base_config["eval"]) >= {"judge_llm", "embeddings", "limit"}
+
+
+def test_base_defaults_match_the_spec(base_config):
+    """The package's base.yaml is the spec's default stack (overlays move providers)."""
+    assert base_config["serving"]["llm"]["temperature"] == 0  # PINNED: runs never vary
+    assert base_config["eval"]["judge_llm"]["temperature"] == 0  # the judge pins 0 too
+    assert base_config["serving"]["llm"]["timeout"] == 60  # per-request endpoint budget
+    assert base_config["embeddings"]["send_dimensions"] is False  # native-dims default
+    assert int(base_config["embeddings"]["retries"]) > 0  # 429 backoff is configured
+    assert base_config["embeddings"]["model"] == "BAAI/bge-m3"  # the spec stack's model
+    assert base_config["embeddings"]["dimensions"] == 1024
+    assert base_config["store"]["alias"] == "docs_active"
+    assert base_config["retrieval"]["top_k"] == 8
+    assert base_config["retrieval"]["rrf_k"] == 60  # the RRF fusion k for hybrid mode
+    assert base_config["reranker"]["enabled"] is False
+    assert base_config["gold_page_offset"] == 1
+    assert base_config["numeric_tolerance"] == 0.01
+
+
+def test_active_named_config_keeps_every_base_key(base_config):
+    """configs/default.yaml overlays base.yaml without dropping a key."""
     config = load_config("default")
-    embeddings_block = config["embeddings"]
 
-    assert embeddings_block["base_url"] == "https://openrouter.ai/api/v1"
-    assert embeddings_block["model"] == "nvidia/nemotron-3-embed-1b:free"
-    assert embeddings_block["dimensions"] == 2048  # the model's NATIVE dimension
-    assert embeddings_block["send_dimensions"] is False  # never send `dimensions` to this model
-    assert embeddings_block["tokenizer"] == "nvidia/Nemotron-3-Embed-1B-BF16"
-    # dimension collection name matches the sanitizer contract
-    from rag_core import ingest
+    for block in ("serving", "embeddings", "store", "retrieval", "reranker", "eval"):
+        assert set(config[block]) >= set(base_config[block]), block
 
-    assert ingest.collection_for_model(str(embeddings_block["model"])) == (
-        "docs_nvidia_nemotron_3_embed_1b_free_v1"
-    )
 
-    # ticket 06 surface on the SAME active config
-    serving = config["serving"]["llm"]
-    assert serving["base_url"] == "https://openrouter.ai/api/v1"
-    assert serving["model"] == "nvidia/nemotron-3.5-super-vl:free"  # user-verified live
-    assert serving["temperature"] == 0  # PINNED
-    judge = config["eval"]["judge_llm"]  # ticket 08's block, wired into config now
-    assert judge["base_url"] == "https://openrouter.ai/api/v1"
-    assert judge["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
-    # api keys come from the git-ignored configs/secrets.yaml, absent in CI: key
-    # resolution is covered by the resolve_api_key tests below, not asserted here.
-    reranker_block = config["reranker"]  # implemented but OFF by default
-    assert reranker_block["base_url"] == "http://localhost:8081"  # local TEI position
-    assert reranker_block["enabled"] is False
+def test_active_named_config_endpoints_are_well_formed():
+    """Every endpoint the active config names is usable in shape.
+
+    Which provider and model are operator choices that change between runs: they are
+    deliberately NOT pinned here (a test restating config values breaks on every swap).
+    API keys come from the git-ignored configs/secrets.yaml and are not asserted.
+    """
+    config = load_config("default")
+
+    for endpoint in (config["embeddings"], config["serving"]["llm"], config["eval"]["judge_llm"]):
+        assert str(endpoint["base_url"]).startswith(("http://", "https://"))
+        assert isinstance(endpoint["model"], str) and endpoint["model"]
+    dimensions = config["embeddings"]["dimensions"]
+    assert isinstance(dimensions, int) and dimensions > 0  # sizes the collection
+    collection = ingest.collection_for_model(config["embeddings"]["model"])
+    assert re.fullmatch(r"docs_[a-z0-9_]+_v1", collection)  # the sanitizer contract
+
+
+def test_active_named_config_keeps_the_pinned_invariants():
+    """Run-to-run determinism and the off-by-default reranker are contracts, not choices."""
+    config = load_config("default")
+
+    assert config["serving"]["llm"]["temperature"] == 0
+    assert config["eval"]["judge_llm"]["temperature"] == 0
+    assert config["reranker"]["enabled"] is False
 
 
 def test_overlay_wins_over_nested_base_keys(tmp_path):

@@ -4,7 +4,6 @@ The prompt builder is observed directly — no LLM, no retriever, no network
 (prompt building is a pure seam per the spec's Testing Decisions).
 """
 
-import pytest
 
 from rag_core import eval as eval_module
 from rag_core import prompts
@@ -160,7 +159,3 @@ class TestInsufficiencyDetection:
 
     def test_sufficiency_polarity_never_conflates(self):
         assert not prompts.is_insufficient("Sources contain sufficient information.")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

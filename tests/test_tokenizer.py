@@ -8,6 +8,7 @@ skip is rare; a bare CI clone stays network-free and skips with a clear reason.
 """
 
 import pytest
+from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
 
 from rag_core import chunking
 from rag_core.chunking import build_chunks, resolve_embedding_tokenizer
@@ -39,8 +40,6 @@ def test_tiktoken_encoding_names_classify_as_tiktoken_not_hf():
 
 def test_tokenizer_spec_dispatches_tiktoken_names_to_the_openai_tokenizer(monkeypatch):
     """`cl100k_base` (the text-embedding-3 tokenizer) resolves via the tiktoken route ONCE."""
-    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
-
     stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=512)
     sent = {}
 
@@ -58,8 +57,6 @@ def test_tokenizer_spec_dispatches_tiktoken_names_to_the_openai_tokenizer(monkey
 
 def test_tokenizer_spec_takes_the_configured_chunk_max_tokens_budget(monkeypatch):
     """`embeddings.chunk_max_tokens` (config) overrides the CHUNK_MAX_TOKENS default."""
-    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
-
     stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=1024)
     sent = {}
 
@@ -77,8 +74,6 @@ def test_tokenizer_spec_takes_the_configured_chunk_max_tokens_budget(monkeypatch
 
 def test_tokenizer_spec_passes_base_tokenizers_through_unchanged():
     """Prepared tokenizer objects (offline tests) never touch a registry at all."""
-    from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
-
     stands_in = HuggingFaceTokenizer.model_construct(tokenizer_name="x", max_tokens=512)
 
     assert resolve_embedding_tokenizer(stands_in) is stands_in

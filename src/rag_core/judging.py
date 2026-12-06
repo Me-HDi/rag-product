@@ -170,7 +170,7 @@ def _clip(text: str, limit: int = 500) -> str:
     return text[:limit]
 
 
-def _response_is_empty(response: Any) -> bool:
+def response_is_empty(response: Any) -> bool:
     """True for a 200 whose first choice carries NO message body: content
     empty/whitespace and no tool calls (a present-but-`None` message cannot be
     inspected and is NOT flagged). The next parse re-ask MUST send a non-empty
@@ -189,7 +189,7 @@ def _response_is_empty(response: Any) -> bool:
     return not text.strip() and not getattr(message, "tool_calls", None)
 
 
-def _bridge_transport_error(exc: BaseException) -> TransportError:
+def bridge_transport_error(exc: BaseException) -> TransportError:
     """The openai-SDK exception of one judge call, translated into the shared
     `TransportError` taxonomy (ADR-0002) — no new retry classes invented.
 
@@ -223,7 +223,7 @@ def _bridge_transport_error(exc: BaseException) -> TransportError:
     return TransportError(status, _clip(detail or str(exc)))
 
 
-class _JudgeCompletions:
+class JudgeCompletions:
     """The bridged `chat.completions` namespace the judge client exposes.
 
     `create` delegates to the REAL SDK call exactly once per attempt, then
@@ -259,14 +259,14 @@ class _JudgeCompletions:
             try:
                 response = await self._real_create(*args, **kwargs)
             except (openai.APIStatusError, openai.APIConnectionError) as exc:
-                last_error = _bridge_transport_error(exc)
+                last_error = bridge_transport_error(exc)
             else:
                 choices = getattr(response, "choices", None)
                 if not choices:
                     last_error = TransportError(
                         502, _clip(f"judge body unusable (no choices): {response!r}")
                     )
-                elif _response_is_empty(response):
+                elif response_is_empty(response):
                     last_error = TransportError(
                         502, _clip(f"judge returned EMPTY content: {response!r}")
                     )
@@ -280,11 +280,11 @@ class _JudgeCompletions:
         raise last_error if last_error else TransportError(0, "unreachable retry loop")
 
 
-class _JudgeChat:
+class JudgeChat:
     """The `client.chat` namespace instructor binds:
     `client.chat.completions.create` — the only attribute ragas touches."""
 
-    def __init__(self, completions: _JudgeCompletions) -> None:
+    def __init__(self, completions: JudgeCompletions) -> None:
         self.completions = completions
 
 
@@ -297,7 +297,7 @@ class JudgeClient(AsyncOpenAI):
     competing retries would quietly multiply hosted calls and elude the
     count, so this bridge is the judge's only transport-retry owner. `chat`
     is overridden to hand instructor a fixed namespace that round-trips every
-    completion create through `_JudgeCompletions`; nothing else departs from
+    completion create through `JudgeCompletions`; nothing else departs from
     the stock SDK client, `isinstance(client, AsyncOpenAI)` holds, and no key
     material is ever printed, logged, or stored here.
     """
@@ -321,7 +321,7 @@ class JudgeClient(AsyncOpenAI):
         self.retries = max(0, int(retries))
         self._counters: dict[str, int] = {"judge_calls": 0, "judge_retries": 0}
         self._sleeper = sleeper if sleeper is not None else asyncio.sleep
-        self._bridged: _JudgeChat | None = None
+        self._bridged: JudgeChat | None = None
         super().__init__(  # the plain AsyncOpenAI construction — key never logged
             base_url=base_url,
             api_key=api_key,
@@ -330,15 +330,15 @@ class JudgeClient(AsyncOpenAI):
         )
 
     @property
-    def chat(self) -> _JudgeChat:  # type: ignore[override]
+    def chat(self) -> JudgeChat:  # type: ignore[override]
         if self._bridged is None:
-            completions = _JudgeCompletions(
+            completions = JudgeCompletions(
                 super().chat.completions.create,  # the stock SDK resource
                 retries=self.retries,
                 sleeper=self._sleeper,
                 counters=self._counters,
             )
-            self._bridged = _JudgeChat(completions)
+            self._bridged = JudgeChat(completions)
         return self._bridged
 
     @property
@@ -509,7 +509,7 @@ def _now(now: Callable[[], datetime] | None = None) -> str:
     return stamp.isoformat(timespec="seconds")
 
 
-def _stop_reason(error: BaseException) -> tuple[str, str]:
+def stop_reason(error: BaseException) -> tuple[str, str]:
     """The clean-stop verdict for the exception a row's judging raised.
 
     The shared taxonomy (ADR-0002): the bridge's `TransportError` carried
@@ -722,7 +722,7 @@ def run_judge(
                     f"answer_verdict {value}"
                 )
             except Exception as exc:  # noqa: BLE001 — the stop verdict classifies below
-                reason, detail = _stop_reason(exc)
+                reason, detail = stop_reason(exc)
                 if reason == "judge-error":
                     # A structurally broken judge response (or an out-of-set
                     # verdict) poisons only ITS row: record it n-a and continue —

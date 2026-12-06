@@ -45,5 +45,16 @@ jobs:
       # Python version comes from .python-version; fails if uv.lock drifts from pyproject.
       - name: Install
         run: uv sync --locked
+      # The tokenizer smoke test runs offline against the local HF cache and skips
+      # without it: warm the bge-m3 tokenizer (setup step, not test) and cache it.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-tokenizer-BAAI-bge-m3
+      - name: Warm HF tokenizer cache
+        run: >
+          uv run python -c
+          "from transformers import AutoTokenizer; AutoTokenizer.from_pretrained('BAAI/bge-m3')"
+      # Coverage is reported, not gated (no threshold yet).
       - name: pytest
-        run: uv run pytest -q -rs
+        run: uv run pytest -q -rs --cov=rag_core --cov=apps --cov-report=term-missing:skip-covered

@@ -5,9 +5,14 @@ No network, no docker: the dense adapter is observed through a fake transport
 through the model seam it is handed instead of instantiating FastEmbed itself.
 """
 
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy
 import pytest
 
 from rag_core import embeddings
+from rag_core.config import load_config
 from rag_core.interfaces import Embeddings
 
 
@@ -28,6 +33,34 @@ class FakeTransport:
                 for i in range(count)
             ]
         }
+
+
+GOOD_BODY = {"data": [{"index": 0, "embedding": [1.0]}]}
+
+
+class ScriptedTransport:
+    """A transport that raises or returns each scripted outcome in turn (last repeats)."""
+
+    def __init__(self, *outcomes) -> None:
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, url: str, payload: dict) -> dict:
+        outcome = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
+        self.calls += 1
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def retrying_adapter(transport, **kwargs):
+    """An adapter whose backoffs are recorded instead of slept: (adapter, sleeps)."""
+    sleeps: list[float] = []
+    adapter = embeddings.EndpointEmbeddings(
+        "https://host.example/api/v1", "some/model", transport=transport,
+        sleeper=sleeps.append, **kwargs,
+    )
+    return adapter, sleeps
 
 
 class TestDenseEndpointEmbeddings:
@@ -91,8 +124,6 @@ class TestDenseEndpointEmbeddings:
         escape unclassified, bypassing the ADR-0002 retry policy entirely
         (observed live: Google's compat edge hung past the socket budget).
         """
-        from unittest import mock
-
         transport = embeddings.urllib_transport(api_key="test-key", timeout=60)
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
             with pytest.raises(embeddings.TransportError) as box:
@@ -188,164 +219,71 @@ class TestDenseEndpointEmbeddings:
 
         assert adapter.total_prompt_tokens == 100 * transport.calls
 
-    def test_rate_limit_429_retries_with_backoff_then_succeeds(self):
-        class RateLimitedTransport:
-            def __init__(self) -> None:
-                self.calls = 0
-
-            def __call__(self, url: str, payload: dict) -> dict:
-                self.calls += 1
-                if self.calls == 1:
-                    raise embeddings.TransportError(429, '{"error": "rate limited"}')
-                return {"data": [{"index": 0, "embedding": [1.0]}]}
-
-        sleeps: list[float] = []
-        transport = RateLimitedTransport()
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=transport,
-            sleeper=sleeps.append,
-        )
+    @pytest.mark.parametrize(
+        "first_failure",
+        [
+            pytest.param(
+                embeddings.TransportError(429, '{"error": "rate limited"}'), id="burst-429"
+            ),
+            # ADR-0002: transient upstream 5xx retries — query-embed calls must survive eval
+            pytest.param(embeddings.TransportError(500, "server flickered"), id="upstream-5xx"),
+            # an upstream failure behind HTTP 200 (its chat twin cost a hybrid eval run)
+            pytest.param(
+                {"error": {"message": "Failed to embed", "code": 502}}, id="200-without-data"
+            ),
+        ],
+    )
+    def test_transient_failure_retries_once_with_backoff_then_succeeds(self, first_failure):
+        transport = ScriptedTransport(first_failure, GOOD_BODY)
+        adapter, sleeps = retrying_adapter(transport)
 
         vectors = adapter.embed(["x"])
 
         assert vectors == [[1.0]]
-        assert transport.calls == 2  # the 429 was retried exactly once
-        assert sleeps == [2.0]  # exponential backoff starts at 2s, designed to scale
+        assert transport.calls == 2  # retried exactly once
+        assert sleeps == [2.0]  # exponential backoff starts at 2s
 
-    def test_rate_limit_429_gives_up_after_the_configured_retries(self):
-        sleeps: list[float] = []
-
-        def always_limited(url: str, payload: dict) -> dict:
-            raise embeddings.TransportError(429, "rate limited")
-
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=always_limited,
-            retries=3,
-            sleeper=sleeps.append,
-        )
-
-        with pytest.raises(embeddings.TransportError):
-            adapter.embed(["x"])
-
-        assert sleeps == [2.0, 4.0, 8.0]  # retry-1 .. retries, capped growth
-
-    def test_upstream_5xx_retries_with_backoff_then_succeeds(self):
-        """ADR-0002: transient upstream 5xx retries — query-embed calls must survive eval."""
-
-        class FlakeyUpstreamTransport:
-            def __init__(self) -> None:
-                self.calls = 0
-
-            def __call__(self, url: str, payload: dict) -> dict:
-                self.calls += 1
-                if self.calls == 1:
-                    raise embeddings.TransportError(500, "server flickered")
-                return {"data": [{"index": 0, "embedding": [1.0]}]}
-
-        sleeps: list[float] = []
-        transport = FlakeyUpstreamTransport()
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=transport,
-            sleeper=sleeps.append,
-        )
-
-        vectors = adapter.embed(["x"])
-
-        assert vectors == [[1.0]]
-        assert transport.calls == 2  # the 500 was retried exactly once
-        assert sleeps == [2.0]
-
-    def test_http_200_without_data_is_a_transient_failure_retried(self):
-        """The chat twin of this failure cost a hybrid eval run: a 200 body without
-        the data payload is an upstream failure behind HTTP 200 — transient (ADR-0002)."""
-
-        calls = {"n": 0}
-
-        def unusable_then_good(url: str, payload: dict) -> dict:
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return {"error": {"message": "Failed to embed", "code": 502}}
-            return {"data": [{"index": 0, "embedding": [1.0]}]}
-
-        sleeps: list[float] = []
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=unusable_then_good,
-            sleeper=sleeps.append,
-        )
-
-        assert adapter.embed(["x"]) == [[1.0]]
-        assert calls["n"] == 2
-        assert sleeps == [2.0]
-
-    def test_http_200_without_data_exhausted_raises_transport_error(self):
-        def always_unusable(url: str, payload: dict) -> dict:
-            return {"error": {"message": "pool down"}}
-
-        sleeps: list[float] = []
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=always_unusable,
-            retries=2,
-            sleeper=sleeps.append,
-        )
+    @pytest.mark.parametrize(
+        ("failure", "retries", "status", "backoffs"),
+        [
+            pytest.param(
+                embeddings.TransportError(429, "rate limited"), 3, 429, [2.0, 4.0, 8.0],
+                id="429-exhausts-the-configured-retries",
+            ),
+            pytest.param(
+                {"error": {"message": "pool down"}}, 2, 502, [2.0, 4.0],
+                id="200-without-data-exhausted-is-502-class",
+            ),
+            pytest.param(
+                embeddings.TransportError(402, "payment required"), 3, 402, [],
+                id="non-rate-limit-error-never-retried",
+            ),
+            # a per-day quota 429 can only succeed after a reset: raise now, never sleep
+            pytest.param(
+                embeddings.TransportError(
+                    429, '{"error": {"limit_source": "openrouter_free_tier_daily"}} 50 per-day'
+                ),
+                5, 429, [],
+                id="daily-quota-429-never-retried",
+            ),
+        ],
+    )
+    def test_failure_raises_per_the_retry_taxonomy(self, failure, retries, status, backoffs):
+        adapter, sleeps = retrying_adapter(ScriptedTransport(failure), retries=retries)
 
         with pytest.raises(embeddings.TransportError) as box:
             adapter.embed(["x"])
 
-        assert box.value.status == 502  # 502-CLASS: routed through the shared classifier
+        assert box.value.status == status
+        assert sleeps == backoffs
+
+    def test_200_without_data_names_the_missing_payload(self):
+        adapter, _ = retrying_adapter(ScriptedTransport({"error": {}}), retries=0)
+
+        with pytest.raises(embeddings.TransportError) as box:
+            adapter.embed(["x"])
+
         assert "no data" in box.value.detail
-        assert sleeps == [2.0, 4.0]
-
-    def test_non_rate_limit_errors_are_never_retried(self):
-        sleeps: list[float] = []
-
-        def broken(url: str, payload: dict) -> dict:
-            raise embeddings.TransportError(402, "payment required")
-
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=broken,
-            sleeper=sleeps.append,
-        )
-
-        with pytest.raises(embeddings.TransportError) as box:
-            adapter.embed(["x"])
-
-        assert box.value.status == 402
-        assert sleeps == []  # no retry: 402 is a dead end, not a rate limit
-
-    def test_daily_quota_429s_are_not_retried(self):
-        """A per-day quota 429 can only succeed after a reset — raise now, never sleep."""
-        sleeps: list[float] = []
-
-        def daily_limited(url: str, payload: dict) -> dict:
-            raise embeddings.TransportError(
-                429, '{"error": {"limit_source": "openrouter_free_tier_daily"}} 50 per-day'
-            )
-
-        adapter = embeddings.EndpointEmbeddings(
-            "https://host.example/api/v1",
-            "some/model",
-            transport=daily_limited,
-            retries=5,
-            sleeper=sleeps.append,
-        )
-
-        with pytest.raises(embeddings.TransportError) as box:
-            adapter.embed(["x"])
-
-        assert box.value.status == 429
-        assert sleeps == []  # daily quota: retrying within seconds cannot succeed
 
 
 class TestEndpointProbe:
@@ -385,7 +323,6 @@ class TestSparseBm25Client:
         class FakeSparseModel:
             def embed(self, texts):
                 # fastembed's SparseEmbedding carries array-backed .indices/.values
-                from types import SimpleNamespace
 
                 return [SimpleNamespace(indices=[1, 2], values=[0.5, 0.25]) for _ in texts]
 
@@ -396,10 +333,6 @@ class TestSparseBm25Client:
     def test_bm25_client_never_returns_numpy_not_plain_lists(self):
         class FakeSparseModel:
             def embed(self, texts):
-                from types import SimpleNamespace
-
-                import numpy
-
                 return [
                     SimpleNamespace(
                         indices=numpy.array([3, 700_000]), values=numpy.array([1.5, 0.1])
@@ -412,12 +345,11 @@ class TestSparseBm25Client:
 
         assert type(indices) is list and type(values) is list
 
-    def test_config_block_drives_the_sparse_model_name(self):
-        # the default config names the verified fastembed BM25 model with IDF semantics
-        from rag_core.config import load_config
-
+    def test_active_config_sparse_block_keeps_idf_semantics(self):
+        """BM25 scores only with Qdrant's IDF modifier on; the model name is a choice."""
         sparse_block = load_config("default")["embeddings"]["sparse"]
-        assert sparse_block["model"] == "Qdrant/bm25"
+
+        assert isinstance(sparse_block["model"], str) and sparse_block["model"]
         assert sparse_block["requires_idf"] is True
 
 
@@ -517,8 +449,6 @@ class TestCompositeEmbeddings:
 
         class FakeSparseModel:
             def embed(self, texts):
-                from types import SimpleNamespace
-
                 return [SimpleNamespace(indices=[7], values=[1.0]) for _ in texts]
 
         client = embeddings.EmbeddingClient(
@@ -555,7 +485,3 @@ class TestCompositeEmbeddings:
         assert client.dense.retries == 5
         assert client.dense.base_url == "https://openrouter.ai/api/v1"
         assert client.dense.route == "https://openrouter.ai/api/v1/embeddings"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

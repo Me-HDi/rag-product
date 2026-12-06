@@ -15,11 +15,30 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from docling_core.types.doc import DoclingDocument
+from docling.datamodel.pipeline_options import AcceleratorDevice, TableFormerMode
+from docling_core.types.doc import (
+    DocItemLabel,
+    DoclingDocument,
+    PageItem,
+    Size,
+    TableCell,
+    TableData,
+)
 
 from rag_core import parsing
+from rag_core.config import load_config
 from rag_core.logging_setup import JsonLineFormatter, stage_logger
-from rag_core.parsing import fetch_pdfs, parse_filing, stubborn_http_fetch
+from rag_core.parsing import (
+    ParsedFiling,
+    ParsingKnobs,
+    build_pipeline_options,
+    fetch_pdfs,
+    page_infos,
+    page_text,
+    parse_filing,
+    stubborn_http_fetch,
+)
+from tests.unit_filing import provenance
 
 
 @pytest.fixture()
@@ -63,8 +82,6 @@ def write_doc_info(tmp_path, rows: Sequence[dict]):
 
 
 def _as_json(row: dict) -> str:
-    import json
-
     return json.dumps(row, ensure_ascii=True)
 
 
@@ -181,7 +198,6 @@ def test_stubborn_fetch_retries_urls_and_5xx_errors_then_raises_the_last(tmp_pat
 
     sleeps: list[float] = []
 
-    import pytest
 
     with pytest.raises(urllib.error.URLError):
         stubborn_http_fetch(
@@ -202,7 +218,6 @@ def test_stubborn_fetch_gives_up_immediately_on_permanent_client_errors(tmp_path
 
     sleeps: list[float] = []
 
-    import pytest
 
     with pytest.raises(urllib.error.HTTPError, match="404"):
         stubborn_http_fetch(
@@ -325,8 +340,12 @@ def test_fetch_records_the_error_when_every_source_fails(tmp_path):
     assert (tmp_path / "pdfs" / "PEPSICO_2022_10K.pdf").exists() is False
 
 
+@pytest.mark.data
 def test_every_doc_on_the_selection_list_has_a_doc_link_or_a_fallback():
-    """The live corpus stays whole: no doc-name may fetch as unknown forever."""
+    """The live corpus stays whole: no doc-name may fetch as unknown forever.
+
+    Validates the committed dataset index (data/financebench_document_information.jsonl)
+    against the playlist, not code: marked `data`."""
     playlist = [line.strip() for line in open("configs/docs_20.txt", encoding="utf-8")]
     links = parsing.load_doc_links()
 
@@ -338,10 +357,6 @@ def test_every_doc_on_the_selection_list_has_a_doc_link_or_a_fallback():
 
 
 def test_pipeline_options_builder_maps_knobs_to_the_docling_pipeline():
-    from docling.datamodel.pipeline_options import AcceleratorDevice, TableFormerMode
-
-    from rag_core.parsing import ParsingKnobs, build_pipeline_options
-
     options = build_pipeline_options(
         ParsingKnobs(ocr=False, table_mode="accurate", num_threads=12)
     )
@@ -359,8 +374,6 @@ def test_pipeline_options_builder_maps_knobs_to_the_docling_pipeline():
 
 
 def test_parsing_knobs_read_the_config_block_with_defaults_for_missing_keys():
-    from rag_core.parsing import ParsingKnobs
-
     defaults = ParsingKnobs()
     assert ParsingKnobs.from_config(None) == defaults
     assert ParsingKnobs.from_config({}) == defaults
@@ -371,8 +384,6 @@ def test_parsing_knobs_read_the_config_block_with_defaults_for_missing_keys():
 
 
 def test_base_config_carries_the_parsing_block_wired_to_the_knob_defaults():
-    from rag_core.config import load_config
-
     block = load_config("default")["parsing"]
     defaults = parsing.ParsingKnobs()
     assert block["ocr"] == defaults.ocr
@@ -404,11 +415,6 @@ def test_parse_stage_log_carries_the_knobs_stemming_from_config(tmp_path, staged
 
 def test_page_text_includes_table_cell_text_on_the_page(unit_parsed_filing):
     """Table content is page text: DigestCell items never appeared in page_text before."""
-    from docling_core.types.doc import DocItemLabel, PageItem, Size, TableCell, TableData
-
-    from rag_core.parsing import ParsedFiling, page_infos, page_text
-    from tests.unit_filing import provenance
-
     document = DoclingDocument(name="unit_doc")
     document.pages[1] = PageItem(page_no=1, size=Size(width=100.0, height=100.0))
     document.pages[2] = PageItem(page_no=2, size=Size(width=100.0, height=100.0))

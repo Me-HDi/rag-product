@@ -1,10 +1,10 @@
-"""The answer-verdict pass: one judged class per ledger row (ticket 03).
+"""The answer-verdict pass: one judged class per ledger row.
 
 All offline: the openai SDK exceptions a judge call can raise are CONSTRUCTED
 locally and fed through the bridge (never sent), ragas/instructor are imported
 for real (offline-safe imports), and the pass seam is `rag_core.judging.run_judge`
 via `rag_core.eval.run_eval(judge=...)` — the judged rail is the runner's
-BUILT-IN default (`both`, ticket 02) — with a canned-answer base pass and an
+BUILT-IN default (`both`) — with a canned-answer base pass and an
 injected fake judge. The judged pass needs no retriever: it reads the ledger's
 text and writes verdicts.
 
@@ -19,6 +19,8 @@ import csv
 import inspect
 import json
 import string
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,7 +30,10 @@ import openai
 import pytest
 from instructor.v2.core.errors import InstructorRetryException
 from openai import AsyncOpenAI
+from openai.resources.chat import AsyncCompletions
 
+from apps.eval import __main__ as eval_cli
+from apps.eval.__main__ import build_parser
 from rag_core import eval as eval_module
 from rag_core import eval_summary, judging, prompts
 from rag_core.config import Config
@@ -134,178 +139,164 @@ def _run(coro):
 
 # --- the bridge: openai-SDK exception → shared TransportError -------------------
 
+DAILY_QUOTA_BODY = {"error": {"usage": {"per-day": "limit"}}}
+ANY_REQUEST = httpx.Request("POST", "https://x")
+ONE_MESSAGE = {"model": "m", "messages": [{"role": "user", "content": "q"}]}
 
-def test_bridge_maps_daily_quota_429_keeping_the_per_day_detail():
-    error = judging._bridge_transport_error(
-        openai.RateLimitError(
-            "rate limited",
-            response=httpx_response(429, {"error": {"usage": {"per-day": "limit"}}}),
-            body={"error": {"usage": {"per-day": "limit"}}},
-        )
+
+@pytest.mark.parametrize(
+    ("exc", "status", "detail_fragments"),
+    [
+        pytest.param(
+            openai.RateLimitError(
+                "rate limited",
+                response=httpx_response(429, DAILY_QUOTA_BODY),
+                body=DAILY_QUOTA_BODY,
+            ),
+            429,
+            ["per-day"],  # the classifier's daily-quota read survives
+            id="daily-quota-429",
+        ),
+        pytest.param(openai.APITimeoutError(request=ANY_REQUEST), 408, [], id="timeout-408"),
+        pytest.param(
+            openai.APIConnectionError(request=ANY_REQUEST), 502, [], id="connection-502"
+        ),
+        pytest.param(
+            openai.InternalServerError(
+                "upstream exploded",
+                response=httpx_response(503, {"error": "maintenance"}),
+                body={"error": "maintenance"},
+            ),
+            503,
+            ["upstream exploded", "maintenance"],  # body JSON travels with the detail
+            id="status-and-body-503",
+        ),
+    ],
+)
+def test_bridge_maps_sdk_errors_to_transport_errors(exc, status, detail_fragments):
+    error = judging.bridge_transport_error(exc)
+
+    assert error.status == status
+    for fragment in detail_fragments:
+        assert fragment in error.detail
+
+
+def bridged(real_create, *, retries):
+    """A JudgeCompletions over a scripted SDK call: (completions, counters, slept)."""
+    slept, sleeper = sleeper_recorder()
+    counters = {"judge_calls": 0, "judge_retries": 0}
+    completions = judging.JudgeCompletions(
+        real_create, retries=retries, sleeper=sleeper, counters=counters
     )
-    assert error.status == 429
-    assert "per-day" in error.detail  # the classifier's daily-quota read survives
+    return completions, counters, slept
 
 
-def test_bridge_maps_timeout_to_408_and_connection_failure_to_502():
-    assert judging._bridge_transport_error(
-        openai.APITimeoutError(request=httpx.Request("POST", "https://x"))
-    ).status == 408
-    connection = judging._bridge_transport_error(
-        openai.APIConnectionError(request=httpx.Request("POST", "https://x"))
+def scripted(*outcomes):
+    """An async SDK create that raises or returns each outcome in turn."""
+    remaining = iter(outcomes)
+
+    async def real_create(*_args, **_kwargs):  # *args: also patchable as an SDK method
+        outcome = next(remaining)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return real_create
+
+
+def message_body(content):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=None))]
     )
-    assert connection.status == 502
 
 
-def test_bridge_keeps_the_status_and_the_body_json_in_the_detail():
-    error = judging._bridge_transport_error(
-        openai.InternalServerError(
-            "upstream exploded",
-            response=httpx_response(503, {"error": "maintenance"}),
-            body={"error": "maintenance"},
-        )
-    )
-    assert error.status == 503
-    assert "upstream exploded" in error.detail
-    assert "maintenance" in error.detail  # body JSON travels with the detail
+OK_BODY = SimpleNamespace(choices=[SimpleNamespace(message=None)])
 
 
 def test_bridge_retries_a_burst_429_with_shared_backoff_and_counts_every_attempt():
-    slept, sleeper = sleeper_recorder()
     seen_kwargs: list[dict[str, Any]] = []
+    burst = openai.RateLimitError("rate limited", response=httpx_response(429), body=None)
+    script = scripted(burst, burst, OK_BODY)
 
-    async def real_create(**kwargs):
+    async def recording_create(**kwargs):
         seen_kwargs.append(kwargs)
-        if len(seen_kwargs) < 3:
-            raise openai.RateLimitError(
-                "rate limited", response=httpx_response(429), body=None
-            )
-        return SimpleNamespace(choices=[SimpleNamespace(message=None)])
+        return await script(**kwargs)
 
-    completions = judging._JudgeCompletions(
-        real_create, retries=2, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
+    completions, counters, slept = bridged(recording_create, retries=2)
 
-    async def call():
-        return await completions.create(
-            model="judge-model", messages=[{"role": "user", "content": "q"}]
-        )
+    body = _run(completions.create(**ONE_MESSAGE))
 
-    body = _run(call())
-    assert body.choices  # the 3rd attempt succeeded
+    assert body is OK_BODY  # the 3rd attempt succeeded
     assert slept == [2.0, 4.0]  # the shared exponential backoff (2s, 4s…)
-    assert completions._counters == {"judge_calls": 3, "judge_retries": 2}
-    assert seen_kwargs == [
-        {"model": "judge-model", "messages": [{"role": "user", "content": "q"}]}
-    ] * 3  # every attempt forwards the SAME completion request
+    assert counters == {"judge_calls": 3, "judge_retries": 2}
+    assert seen_kwargs == [ONE_MESSAGE] * 3  # every attempt forwards the SAME request
 
 
-def test_bridge_raises_the_daily_quota_429_immediately_without_a_sleep():
-    slept, sleeper = sleeper_recorder()
-
-    async def real_create(**kwargs):
-        raise openai.RateLimitError(
-            "quota exceeded",
-            response=httpx_response(429, {"error": {"usage": {"per-day": "limit"}}}),
-            body={"error": {"usage": {"per-day": "limit"}}},
-        )
-
-    completions = judging._JudgeCompletions(
-        real_create, retries=3, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
-    with pytest.raises(TransportError) as raised:
-        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
-    assert raised.value.status == 429 and "per-day" in raised.value.detail
-    assert slept == []  # no time bought back-off a daily quota
-    assert completions._counters == {"judge_calls": 1, "judge_retries": 0}
-
-
-def test_bridge_exhausts_the_transient_budget_then_raises():
-    slept, sleeper = sleeper_recorder()
-
-    async def real_create(**kwargs):
-        raise openai.InternalServerError(
-            "upstream", response=httpx_response(500), body=None
-        )
-
-    completions = judging._JudgeCompletions(
-        real_create, retries=2, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
-    with pytest.raises(TransportError) as raised:
-        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
-    assert raised.value.status == 500
-    assert slept == [2.0, 4.0]  # all in-budget backoffs paid
-    assert completions._counters == {"judge_calls": 3, "judge_retries": 2}
-
-
-def test_bridge_treats_an_http_200_without_choices_as_a_502_and_retries():
-    slept, sleeper = sleeper_recorder()
-    responses = iter([SimpleNamespace(choices=None), SimpleNamespace(choices=["ok"])])
-
-    async def real_create(**kwargs):
-        return next(responses)
-
-    completions = judging._JudgeCompletions(
-        real_create, retries=1, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
-    body = _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
-    assert body.choices == ["ok"]
-    assert slept == [2.0]  # the unusable body bought one backoff, not a new taxonomy
-    assert completions._counters == {"judge_calls": 2, "judge_retries": 1}
-
-
-def test_bridge_never_retries_a_client_error():
-    slept, sleeper = sleeper_recorder()
-
-    async def real_create(**kwargs):
-        raise openai.BadRequestError(
-            "bad request", response=httpx_response(400, {"error": "bad"}), body=None
-        )
-
-    completions = judging._JudgeCompletions(
-        real_create, retries=3, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
-    with pytest.raises(TransportError) as raised:
-        _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
-    assert raised.value.status == 400
-    assert slept == [] and completions._counters == {"judge_calls": 1, "judge_retries": 0}
-
-
-def test_bridge_treats_an_http_200_with_empty_content_as_a_502_and_retries():
-    """An EMPTY assistant body poisons the next parse re-ask (OpenRouter 400s
-    the non-empty-content rule on the injected thread) — so the bridge refuses
-    it at the source: 502-class, one backoff, then a fresh identical attempt."""
-    slept, sleeper = sleeper_recorder()
-    responses = iter(
-        [
-            SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=None))]
+@pytest.mark.parametrize(
+    ("exc", "retries", "status", "backoffs", "calls"),
+    [
+        pytest.param(
+            openai.RateLimitError(
+                "quota exceeded",
+                response=httpx_response(429, DAILY_QUOTA_BODY),
+                body=DAILY_QUOTA_BODY,
             ),
-            SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))]
+            3, 429, [], 1,  # no backoff can buy back a daily quota
+            id="daily-quota-raises-immediately",
+        ),
+        pytest.param(
+            openai.InternalServerError("upstream", response=httpx_response(500), body=None),
+            2, 500, [2.0, 4.0], 3,  # every in-budget backoff paid, then raise
+            id="transient-exhausts-the-budget",
+        ),
+        pytest.param(
+            openai.BadRequestError(
+                "bad request", response=httpx_response(400, {"error": "bad"}), body=None
             ),
-        ]
-    )
+            3, 400, [], 1,  # a client error is never retried
+            id="client-error-never-retried",
+        ),
+    ],
+)
+def test_bridge_raises_per_the_retry_taxonomy(exc, retries, status, backoffs, calls):
+    completions, counters, slept = bridged(scripted(*[exc] * (retries + 1)), retries=retries)
 
-    async def real_create(**kwargs):
-        return next(responses)
+    with pytest.raises(TransportError) as raised:
+        _run(completions.create(**ONE_MESSAGE))
 
-    completions = judging._JudgeCompletions(
-        real_create, retries=1, sleeper=sleeper, counters={"judge_calls": 0, "judge_retries": 0}
-    )
-    body = _run(completions.create(model="m", messages=[{"role": "user", "content": "q"}]))
-    assert body.choices[0].message.content == "ok"  # the EMPTY body never left the bridge
-    assert slept == [2.0]  # the empty body bought one backoff, same 502 class
-    assert completions._counters == {"judge_calls": 2, "judge_retries": 1}
+    assert raised.value.status == status
+    assert slept == backoffs
+    assert counters == {"judge_calls": calls, "judge_retries": calls - 1}
+
+
+@pytest.mark.parametrize(
+    ("unusable", "usable"),
+    [
+        pytest.param(
+            SimpleNamespace(choices=None), SimpleNamespace(choices=["ok"]), id="no-choices"
+        ),
+        # An EMPTY assistant body poisons the next parse re-ask (OpenRouter 400s the
+        # non-empty-content rule on the injected thread): refused at the source.
+        pytest.param(message_body(""), message_body("ok"), id="empty-content"),
+    ],
+)
+def test_bridge_treats_an_unusable_200_as_a_502_and_retries(unusable, usable):
+    completions, counters, slept = bridged(scripted(unusable, usable), retries=1)
+
+    body = _run(completions.create(**ONE_MESSAGE))
+
+    assert body is usable  # the unusable body never left the bridge
+    assert slept == [2.0]  # one backoff, the same 502 class — not a new taxonomy
+    assert counters == {"judge_calls": 2, "judge_retries": 1}
 
 
 def test_bridge_empty_content_never_flags_an_uninspectable_message():
     """The `message=None` body (nothing to inspect) is NOT the empty-content
     shape — the stock fakes' success shorthand must keep passing."""
-    assert judging._response_is_empty(
+    assert judging.response_is_empty(
         SimpleNamespace(choices=[SimpleNamespace(message=None)])
     ) is False
-    assert judging._response_is_empty(SimpleNamespace(choices=None)) is False
+    assert judging.response_is_empty(SimpleNamespace(choices=None)) is False
 
 
 # --- the judge client: a real AsyncOpenAI whose chat route is bridged -----------
@@ -315,9 +306,9 @@ def test_judge_client_is_a_real_async_openai_with_sdk_retries_off():
     client = judging.JudgeClient("https://openrouter.ai/api/v1", "judge-model", api_key="test-key")
     assert isinstance(client, AsyncOpenAI)  # instructor.from_openai insists on this
     assert client.max_retries == 0  # the bridge owns ALL transport retries (single policy)
-    assert type(client.chat) is judging._JudgeChat
+    assert type(client.chat) is judging.JudgeChat
     assert client.chat is client.chat  # the namespace binds once and stays
-    assert type(client.chat.completions) is judging._JudgeCompletions
+    assert type(client.chat.completions) is judging.JudgeCompletions
 
 
 def test_judge_client_normalizes_bare_base_urls_under_v1():
@@ -336,57 +327,75 @@ def test_judge_client_counts_land_on_the_round_trip():
 # --- the stop verdicts ----------------------------------------------------------
 
 
-def test_stop_reason_unwraps_the_instructor_wrapper_to_the_daily_quota():
-    inner = TransportError(429, "rate limited; {per-day: limit}")
-    reason, detail = judging._stop_reason(_wrapped(inner))
-    assert reason == "daily-quota-429"
-    assert "per-day" in detail
-
-
-def test_stop_reason_classifies_a_non_daily_transport_as_loud():
-    reason, _ = judging._stop_reason(_wrapped(TransportError(500, "upstream 500")))
-    assert reason == "transport-error"
-
-
-def test_stop_reason_context_chain_also_unwraps():
-    inner = TransportError(429, "per-day")
+def context_chained(inner: Exception) -> Exception:
+    """A re-raise inside an except block: the transport cause sits on __context__."""
     wrapped = RuntimeError("wrapped through except")
     wrapped.__cause__ = inner
-    another = InstructorRetryException("y", n_attempts=2, total_usage=None)
-    another.__context__ = wrapped  # a re-raise inside an except block chains here
-    reason, _ = judging._stop_reason(another)
-    assert reason == "daily-quota-429"
+    outer = InstructorRetryException("y", n_attempts=2, total_usage=None)
+    outer.__context__ = wrapped
+    return outer
 
 
-def test_stop_reason_without_a_transport_cause_is_a_judge_error():
-    reason, detail = judging._stop_reason(ValueError("model returned nothing useful"))
-    assert reason == "judge-error"
-    assert "ValueError" in detail
+POISONED_THREAD = (
+    "Provider returned error: invalid message provided at index 1: "
+    "must have non-empty content or tool calls."
+)
 
 
-def test_stop_reason_routes_judge_shaped_transport_failures_to_judge_error():
-    """The judge's OWN structural brokenness (empty-content body, and the
-    poisoned thread OpenRouter 400s over) is a judge-error, not transport —
-    a fresh identical request cannot fix either shape."""
-    reason, detail = judging._stop_reason(
-        _wrapped(
-            TransportError(
-                400,
-                "Provider returned error: invalid message provided at index 1: "
-                "must have non-empty content or tool calls.",
-            )
-        )
-    )
-    assert reason == "judge-error" and "must have non-empty content" in detail
-    reason, detail = judging._stop_reason(
-        _wrapped(TransportError(502, "judge returned EMPTY content: {choices: ..."))
-    )
-    assert reason == "judge-error" and "EMPTY content" in detail
+@pytest.mark.parametrize(
+    ("error", "reason", "detail_fragment"),
+    [
+        pytest.param(
+            _wrapped(TransportError(429, "rate limited; {per-day: limit}")),
+            "daily-quota-429",
+            "per-day",
+            id="instructor-wrapper-unwraps-to-daily-quota",
+        ),
+        pytest.param(
+            context_chained(TransportError(429, "per-day")),
+            "daily-quota-429",
+            "per-day",
+            id="context-chain-also-unwraps",
+        ),
+        pytest.param(
+            _wrapped(TransportError(500, "upstream 500")),
+            "transport-error",
+            "upstream 500",
+            id="non-daily-transport-stays-loud",
+        ),
+        pytest.param(
+            ValueError("model returned nothing useful"),
+            "judge-error",
+            "ValueError",
+            id="no-transport-cause-is-a-judge-error",
+        ),
+        # The judge's OWN structural brokenness is a judge-error, not transport: a
+        # fresh identical request cannot fix either shape.
+        pytest.param(
+            _wrapped(TransportError(400, POISONED_THREAD)),
+            "judge-error",
+            "must have non-empty content",
+            id="poisoned-thread-400-is-a-judge-error",
+        ),
+        pytest.param(
+            _wrapped(TransportError(502, "judge returned EMPTY content: {choices: ...")),
+            "judge-error",
+            "EMPTY content",
+            id="empty-content-502-is-a-judge-error",
+        ),
+        pytest.param(
+            _wrapped(TransportError(400, "schema violation")),
+            "transport-error",
+            "schema violation",
+            id="vanilla-client-error-stays-loud",  # only the poisoning shape reroutes
+        ),
+    ],
+)
+def test_stop_reason_classifies_the_failure(error, reason, detail_fragment):
+    got_reason, detail = judging.stop_reason(error)
 
-
-def test_stop_reason_keeps_a_vanilla_client_error_loud():
-    reason, _ = judging._stop_reason(_wrapped(TransportError(400, "schema violation")))
-    assert reason == "transport-error"  # only the judge-poisoning shape reroutes
+    assert got_reason == reason
+    assert detail_fragment in detail
 
 
 # --- the judge file contract ----------------------------------------------------
@@ -549,10 +558,22 @@ def test_judge_from_config_uses_the_blocks_own_generation_cap():
     assert engine.llm.model_args["max_tokens"] == 2048  # the block wins over the default
 
 
-def test_judge_from_config_threading_a_sleeper_recorder():
+def test_judge_from_config_threads_the_sleeper_into_the_retry_backoff(monkeypatch):
+    """The injected sleeper pays the client's backoffs: recorded, no real time spent."""
+    monkeypatch.setattr(
+        AsyncCompletions,
+        "create",
+        scripted(
+            openai.InternalServerError("upstream", response=httpx_response(500), body=None),
+            OK_BODY,
+        ),
+    )
     slept, sleeper = sleeper_recorder()
     engine = judging.judge_from_config(judge_config(), sleeper=sleeper)
-    assert engine.client._sleeper is sleeper  # the backoff buys recorded, real time free
+
+    _run(engine.client.chat.completions.create(**ONE_MESSAGE))
+
+    assert slept == [2.0]
 
 
 def test_judge_from_config_rejects_a_missing_or_keyless_block():
@@ -566,12 +587,10 @@ def test_judge_from_config_rejects_a_missing_or_keyless_block():
     assert "resolves no API key" in str(missing_key.value)
 
 
+@pytest.mark.slow
 def test_judged_import_sets_telemetry_off_before_any_ragas_import():
     """Cold-interpreter check: the offline-silence env flag is set during the
     module's import, BEFORE ragas' first use reads it — judged calls stay dark."""
-    import subprocess
-    import sys
-
     cold = subprocess.run(
         [
             sys.executable,
@@ -854,54 +873,79 @@ def test_judge_manifest_reports_rows_refusal_and_drops_the_replay_vocabulary(tmp
     assert "context_replay" not in json.dumps(manifest)
 
 
-def test_judged_pass_writes_the_three_rates_and_no_retired_metric_name(tmp_path):
-    """Ticket 05: the judged pass re-renders both summary surfaces from the ONE
-    dict — the verdict counts and the three rates with their judged counts. No
-    retired metric name and no single combined score rides any surface."""
+@pytest.fixture()
+def judged_round(tmp_path):
+    """A fully judged dense round (all correct): (outcome, results_dir)."""
     outcome = run_full(tmp_path, judge=FakeJudge())
+    return outcome, tmp_path / "results" / "eval"
 
-    results = tmp_path / "results" / "eval"
-    summary_text = (results / "testcfg_dense_summary.json").read_text(encoding="utf-8")
-    summary = json.loads(summary_text)
+
+def test_judged_pass_summary_json_carries_verdict_counts_and_three_rates(judged_round):
+    _, results = judged_round
+
+    summary = json.loads((results / "testcfg_dense_summary.json").read_text(encoding="utf-8"))
+
     block = summary["judge"]["overall"]
-    assert block["answer_verdict"] == {
-        "correct": 3,
-        "incorrect": 0,
-        "refusal": 0,
-        "na": 0,
-    }
+    assert block["answer_verdict"] == {"correct": 3, "incorrect": 0, "refusal": 0, "na": 0}
     assert block["accuracy"] == {"rate": 1.0, "judged": 3, "na": 0}
     assert block["refusal_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
     assert block["incorrect_rate"] == {"rate": 0.0, "judged": 3, "na": 0}
-    assert (
-        block["accuracy"]["rate"]
-        + block["refusal_rate"]["rate"]
-        + block["incorrect_rate"]["rate"]
-    ) == pytest.approx(1.0)
+
+
+def test_judged_pass_three_rates_partition_the_judged_rows(judged_round):
+    _, results = judged_round
+
+    block = json.loads(
+        (results / "testcfg_dense_summary.json").read_text(encoding="utf-8")
+    )["judge"]["overall"]
+
+    rates = (block[metric]["rate"] for metric in ("accuracy", "refusal_rate", "incorrect_rate"))
+    assert sum(rates) == pytest.approx(1.0)
+
+
+def test_judged_pass_summary_csv_renders_each_rate_with_its_judged_count(judged_round):
+    _, results = judged_round
 
     summary_csv = (results / "testcfg_dense_summary.csv").read_text(encoding="utf-8")
+
     overall = list(csv.DictReader(summary_csv.splitlines()))[-1]
     assert overall["accuracy"] == "1.0000" and overall["accuracy_judged"] == "3"
     assert overall["refusal_rate"] == "0.0000" and overall["refusal_rate_judged"] == "3"
     assert overall["incorrect_rate"] == "0.0000" and overall["incorrect_rate_judged"] == "3"
 
+
+def test_judged_pass_run_record_points_at_both_summary_surfaces(judged_round):
+    outcome, results = judged_round
+
     record = outcome["runs"][0]["judge"]
+
     assert record["summary"] == str(results / "testcfg_dense_summary.json")
     assert record["summary_csv"] == str(results / "testcfg_dense_summary.csv")
 
-    manifest_text = (results / "testcfg_dense_judge_manifest.json").read_text(
-        encoding="utf-8"
-    )
-    for text in (summary_text, summary_csv, manifest_text):
-        for retired in (
-            "faithfulness",
-            "answer_precision",
-            "answer_recall",
-            "context_replay",
-            "rows_drift",
-        ):
-            assert retired not in text
-        assert "score" not in text.lower()
+
+@pytest.mark.parametrize(
+    "artifact",
+    [
+        "testcfg_dense_summary.json",
+        "testcfg_dense_summary.csv",
+        "testcfg_dense_judge_manifest.json",
+    ],
+)
+def test_judged_pass_surfaces_carry_no_retired_name_or_combined_score(judged_round, artifact):
+    """No retired metric name and no single combined score rides any surface."""
+    _, results = judged_round
+
+    text = (results / artifact).read_text(encoding="utf-8")
+
+    for retired in (
+        "faithfulness",
+        "answer_precision",
+        "answer_recall",
+        "context_replay",
+        "rows_drift",
+    ):
+        assert retired not in text
+    assert "score" not in text.lower()
 
 
 def test_judged_rerun_keeps_the_summary_block_with_zero_judge_calls(tmp_path):
@@ -925,7 +969,7 @@ def test_run_judge_record_never_carries_key_material(tmp_path):
     assert "test-key" not in text  # the block's literal api_key never leaves the client
 
 
-# --- the judged rail's mode selection (ticket 02) --------------------------------
+# --- the judged rail's mode selection -------------------------------------------
 
 
 class ModeAnswer(ScriptedAnswer):
@@ -1059,38 +1103,25 @@ def test_run_eval_judge_none_answers_both_modes_and_spends_zero_judge_calls(tmp_
 # --- the CLI --------------------------------------------------------------------
 
 
-def test_eval_run_help_advertises_the_judge_flag():
-    import subprocess
-    import sys
+def test_eval_run_help_advertises_the_judge_flag(help_text):
+    text = help_text(build_parser, "run")
 
-    result = subprocess.run(
-        [sys.executable, "-m", "apps.eval", "run", "--help"],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0
-    assert "--judge" in result.stdout  # the judged rail's opt-out / narrowing flag
-    assert "judge_llm" in result.stdout  # the help names the judge's OWN block
+    assert "--judge" in text  # the judged rail's opt-out / narrowing flag
+    assert "judge_llm" in text  # the help names the judge's OWN block
 
 
 def test_eval_parser_judge_defaults_both_and_parses_the_four_choices():
     """--judge none|dense|hybrid|both (default both) replaced --ragas; using the
     retired flag is an argparse error."""
-    from apps.eval.__main__ import build_parser
-
     parser = build_parser()
     assert parser.parse_args(["run"]).judge == "both"  # the judged rail is ON by default
     for choice in ("none", "dense", "hybrid", "both"):
         assert parser.parse_args(["run", "--judge", choice]).judge == choice
-    with pytest.raises(SystemExit):  # --ragas left the CLI surface (ticket 02)
+    with pytest.raises(SystemExit):  # --ragas left the CLI surface
         parser.parse_args(["run", "--ragas"])
 
 
 def test_eval_run_exit_code_maps_the_judged_stop_reasons(tmp_path, monkeypatch):
-    from apps.eval import __main__ as eval_cli
-
     outcome = {
         "runs": [
             {"stop": {"reason": "completed"}, "judge": {"stop": {"reason": "daily-quota-429"}}}

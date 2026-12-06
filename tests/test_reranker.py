@@ -6,7 +6,6 @@ posts to, the request body shape, and how the response's best-first results
 reorder the candidate Chunks.
 """
 
-import pytest
 
 from rag_core import reranker
 from rag_core.interfaces import Chunk, Reranker
@@ -145,7 +144,3 @@ class TestRerankerGate:
         client = reranker.TeiReranker("http://localhost:8081")
 
         assert callable(client.transport)  # the production transport waits, unused
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

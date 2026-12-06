@@ -8,6 +8,7 @@ builders (temperature PINNED, key resolution). A scripted answer comes back.
 import pytest
 
 from rag_core import llm
+from rag_core.config import load_config
 from rag_core.interfaces import LLM
 
 
@@ -296,17 +297,17 @@ class TestConfigBuilders:
         # the key lives ONLY inside the production transport closure — no attribute exposes it
         assert not any("sk-local-secret" in str(vars(adapter)) for _ in [0])
 
-    def test_default_overlay_names_the_user_verified_models(self):
-        """configs/default.yaml (the ACTIVE config) carries the ticket-06 models."""
-        from rag_core.config import load_config
-
+    def test_active_config_builds_both_adapters_from_their_own_blocks(self):
+        """The ACTIVE config wires serving and judge adapters, each from its own block
+        (values are compared to config, not restated: model swaps must not break this)."""
         config = load_config("default")
-        serving = llm.serving_llm_from_config(config)
 
-        assert serving.model == "nvidia/nemotron-3.5-super-vl:free"
-        assert serving.base_url == "https://openrouter.ai/api/v1"
+        serving = llm.serving_llm_from_config(config)
         judge = llm.judge_llm_from_config(config)
-        assert judge.model == "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+        assert serving.model == config["serving"]["llm"]["model"]
+        assert serving.base_url == config["serving"]["llm"]["base_url"]
+        assert judge.model == config["eval"]["judge_llm"]["model"]
 
 
 class TestRetriedTransportStaysOffTheNetworkUntilAsked:
@@ -315,7 +316,3 @@ class TestRetriedTransportStaysOffTheNetworkUntilAsked:
         adapter = llm.EndpointLLM("https://host.example/api/v1", "m")
 
         assert callable(adapter.transport)  # rest, until complete() fires it
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
