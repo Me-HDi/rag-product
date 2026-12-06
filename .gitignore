@@ -20,7 +20,9 @@ wheels/
 .venv
 
 # RAG milestone data: FinanceBench corpus & question data live outside version control
-data/
+data/*
+# ...except the small doc-link index the parsing tests check the playlist against
+!data/financebench_document_information.jsonl
 .scratch/
 docs/
 

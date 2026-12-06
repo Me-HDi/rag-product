@@ -306,7 +306,7 @@ class TestConfigBuilders:
         assert serving.model == "nvidia/nemotron-3.5-super-vl:free"
         assert serving.base_url == "https://openrouter.ai/api/v1"
         judge = llm.judge_llm_from_config(config)
-        assert judge.model == "gemini-3.8-flash"  # the live free judge (Google AI Studio pool)
+        assert judge.model == "nvidia/nemotron-3-ultra-550b-a55b:free"
 
 
 class TestRetriedTransportStaysOffTheNetworkUntilAsked:

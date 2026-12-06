@@ -377,7 +377,8 @@ def test_base_config_carries_the_parsing_block_wired_to_the_knob_defaults():
     defaults = parsing.ParsingKnobs()
     assert block["ocr"] == defaults.ocr
     assert block["table_mode"] == defaults.table_mode
-    assert block["num_threads"] == defaults.num_threads
+    assert "num_threads" not in block  # unset: every machine resolves to its own core count
+    assert parsing.ParsingKnobs.from_config(block) == defaults
 
 
 def test_parse_stage_log_carries_the_knobs_stemming_from_config(tmp_path, staged):
