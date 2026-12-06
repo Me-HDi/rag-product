@@ -68,7 +68,6 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     assert embeddings_block["dimensions"] == 2048  # the model's NATIVE dimension
     assert embeddings_block["send_dimensions"] is False  # never send `dimensions` to this model
     assert embeddings_block["tokenizer"] == "nvidia/Nemotron-3-Embed-1B-BF16"
-    assert isinstance(embeddings_block["api_key"], str) and embeddings_block["api_key"]
     # dimension collection name matches the sanitizer contract
     from rag_core import ingest
 
@@ -81,11 +80,11 @@ def test_active_named_config_carries_the_free_tier_hosted_block():
     assert serving["base_url"] == "https://openrouter.ai/api/v1"
     assert serving["model"] == "nvidia/nemotron-3.5-super-vl:free"  # user-verified live
     assert serving["temperature"] == 0  # PINNED
-    assert isinstance(serving["api_key"], str) and serving["api_key"]  # secrets carry the key
     judge = config["eval"]["judge_llm"]  # ticket 08's block, wired into config now
-    assert judge["base_url"] == "https://generativelanguage.googleapis.com/v1beta/openai"
-    assert judge["model"] == "gemini-3.8-flash"  # the live free judge (Google AI Studio pool)
-    assert isinstance(judge["api_key"], str) and judge["api_key"]
+    assert judge["base_url"] == "https://openrouter.ai/api/v1"
+    assert judge["model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    # api keys come from the git-ignored configs/secrets.yaml, absent in CI: key
+    # resolution is covered by the resolve_api_key tests below, not asserted here.
     reranker_block = config["reranker"]  # implemented but OFF by default
     assert reranker_block["base_url"] == "http://localhost:8081"  # local TEI position
     assert reranker_block["enabled"] is False

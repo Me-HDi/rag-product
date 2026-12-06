@@ -33,9 +33,9 @@ serving:
     # api_key comes LAST from the git-ignored configs/secrets.yaml (serving.llm.api_key) —
     # the secrets.example.yaml template documents the shape; values are never committed.
 eval:
-  judge_llm: 
-    base_url: https://openrouter.ai/api/v1 #https://generativelanguage.googleapis.com/v1beta/openai # Google AI Studio's OpenAI-compat root — v1beta is IN the path, the adapter must not append /v1
-    model: nvidia/nemotron-3-ultra-550b-a55b:free # the compat layer takes the BARE id (the `models/` prefix is the native-REST form)
+  judge_llm:
+    base_url: https://openrouter.ai/api/v1
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
     temperature: 0
     retries: 3
     timeout: 60
