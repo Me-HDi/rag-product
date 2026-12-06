@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Actions only: Python deps are pinned deliberately (ragas / langchain-community,
+  # see pyproject.toml) and are bumped by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
